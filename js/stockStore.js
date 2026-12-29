@@ -24,6 +24,14 @@ const stockStore = (() => {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   }
 
+  function recordMovement(m) {
+    db.movements.push({
+      id: uid(),
+      date: Date.now(),
+      ...m
+    });
+  }
+
   // --- Catégories ---
   async function listCategories() {
     return [...db.categories];
@@ -142,20 +150,91 @@ const stockStore = (() => {
     return db.products.find(p => p.barcodes.includes(code)) || null;
   }
 
+  // --- Mouvements de stock ---
+  async function addCartons(productId, cartons, piecesPerCarton, note = '', blId = null) {
+    const p = db.products.find(x => x.id === productId);
+    if (!p) throw new Error('Produit introuvable');
+    const c = Number(cartons);
+    const pcs = Number(piecesPerCarton);
+    if (isNaN(c) || c <= 0 || isNaN(pcs) || pcs < 0)
+      throw new Error('Valeurs invalides');
+    p.stockCartons += c;
+    p.stockPieces += c * pcs;
+    recordMovement({
+      type: 'entry',
+      productId: p.id,
+      productRef: p.ref,
+      productDesignation: p.designation,
+      cartonsDelta: c,
+      piecesDelta: c * pcs,
+      blId,
+      note
+    });
+    save();
+    return p;
+  }
+
+  async function removeCartons(productId, cartons, piecesPerCarton, note = '') {
+    const p = db.products.find(x => x.id === productId);
+    if (!p) throw new Error('Produit introuvable');
+    const c = Number(cartons);
+    const pcs = Number(piecesPerCarton);
+    if (isNaN(c) || c <= 0 || isNaN(pcs) || pcs < 0)
+      throw new Error('Valeurs invalides');
+    if (p.stockCartons < c)
+      throw new Error('Stock insuffisant (' + p.stockCartons + ' carton(s) disponible(s))');
+    p.stockCartons -= c;
+    p.stockPieces = Math.max(0, p.stockPieces - c * pcs);
+    recordMovement({
+      type: 'exit',
+      productId: p.id,
+      productRef: p.ref,
+      productDesignation: p.designation,
+      cartonsDelta: -c,
+      piecesDelta: -(c * pcs),
+      note
+    });
+    save();
+    return p;
+  }
+
+  async function adjustStock(productId, newCartons, newPieces, note = 'Inventaire') {
+    const p = db.products.find(x => x.id === productId);
+    if (!p) throw new Error('Produit introuvable');
+    const c = Number(newCartons);
+    const pcs = Number(newPieces);
+    if (isNaN(c) || c < 0 || isNaN(pcs) || pcs < 0)
+      throw new Error('Valeurs invalides');
+    const oldC = p.stockCartons;
+    const oldP = p.stockPieces;
+    p.stockCartons = c;
+    p.stockPieces = pcs;
+    recordMovement({
+      type: 'inventory',
+      productId: p.id,
+      productRef: p.ref,
+      productDesignation: p.designation,
+      cartonsDelta: c - oldC,
+      piecesDelta: pcs - oldP,
+      note
+    });
+    save();
+    return p;
+  }
+
   // --- Totaux ---
   async function totals() {
     return db.products.reduce(
       (acc, p) => {
         acc.refs += 1;
         acc.cartons += p.stockCartons;
-        acc.pieces += p.stockPieces + p.stockCartons * p.piecesPerCarton;
+        acc.pieces += p.stockPieces;
         return acc;
       },
       { refs: 0, cartons: 0, pieces: 0 }
     );
   }
 
-  // --- Mouvements (pour plus tard) ---
   async function listMovements() {
     return [...db.movements].sort((a, b) => b.date - a.date);
   }
@@ -165,6 +244,7 @@ const stockStore = (() => {
     productsInCategory, deleteCategory,
     listProducts, getProduct, addProduct, updateProduct, deleteProduct,
     addBarcode, removeBarcode, findProductByBarcode,
+    addCartons, removeCartons, adjustStock,
     totals, listMovements
   };
 })();

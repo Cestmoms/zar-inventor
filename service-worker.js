@@ -1,15 +1,20 @@
-const CACHE = 'zar-inventor-v1';
+const CACHE = 'zar-inventor-v2';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './css/style.css',
   './js/stockStore.js',
-  './js/app.js'
+  './js/app.js',
+  'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js'
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)));
+  e.waitUntil(
+    caches.open(CACHE).then(c =>
+      Promise.allSettled(ASSETS.map(url => c.add(url).catch(() => {})))
+    )
+  );
   self.skipWaiting();
 });
 

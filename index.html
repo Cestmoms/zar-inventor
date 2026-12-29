@@ -36,7 +36,28 @@
 
     <section id="screen-scan" class="screen">
       <h2>Scanner</h2>
-      <p class="muted">Scan caméra à venir.</p>
+
+      <div class="mode-selector">
+        <button data-mode="entry" class="mode-btn active">Entrée</button>
+        <button data-mode="exit" class="mode-btn">Sortie</button>
+        <button data-mode="inventory" class="mode-btn">Inventaire</button>
+      </div>
+
+      <div class="card">
+        <div id="reader" class="reader"></div>
+        <div class="inline" style="margin-top:8px">
+          <button id="start-scan">📷 Démarrer le scan</button>
+          <button id="stop-scan" class="secondary hidden">Arrêter</button>
+        </div>
+        <div class="inline" style="margin-top:8px">
+          <button id="manual-entry" class="secondary">Saisie manuelle</button>
+        </div>
+      </div>
+
+      <div id="inventory-info" class="card hidden">
+        <button id="inventory-toggle">Démarrer l'inventaire</button>
+        <ul id="inventory-list" class="list" style="margin-top:8px"></ul>
+      </div>
     </section>
 
     <section id="screen-produits" class="screen">
@@ -83,7 +104,7 @@
   <!-- Modale d'édition produit -->
   <div id="product-modal" class="modal hidden">
     <div class="modal-content">
-      <h3 id="product-modal-title">Modifier le produit</h3>
+      <h3>Modifier le produit</h3>
       <form id="product-edit-form">
         <input name="ref" placeholder="Référence" required />
         <input name="designation" placeholder="Désignation" required />
@@ -118,6 +139,95 @@
     </div>
   </div>
 
+  <!-- Modale confirmation scan entrée/sortie -->
+  <div id="scan-confirm-modal" class="modal hidden">
+    <div class="modal-content">
+      <h3 id="scan-confirm-title">Entrée</h3>
+      <p id="scan-confirm-product"></p>
+      <p id="scan-confirm-stock" class="muted"></p>
+      <label>Pièces dans ce carton :
+        <input id="scan-confirm-pieces" type="number" min="0" />
+      </label>
+      <div class="modal-actions">
+        <button type="button" id="scan-confirm-cancel" class="secondary">Annuler</button>
+        <button type="button" id="scan-confirm-ok">Ajouter</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modale code-barres inconnu -->
+  <div id="unknown-barcode-modal" class="modal hidden">
+    <div class="modal-content">
+      <h3>Code-barres inconnu</h3>
+      <p id="unknown-barcode-info" class="muted"></p>
+      <div class="modal-actions">
+        <button type="button" id="unknown-barcode-cancel" class="secondary">Annuler</button>
+        <button type="button" id="unknown-barcode-associate" class="secondary">Associer à un produit</button>
+        <button type="button" id="unknown-barcode-create">Créer un produit</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modale création produit depuis scan -->
+  <div id="scan-create-product-modal" class="modal hidden">
+    <div class="modal-content">
+      <h3>Nouveau produit</h3>
+      <form id="scan-create-product-form">
+        <input name="ref" placeholder="Référence" required />
+        <input name="designation" placeholder="Désignation" required />
+        <select name="category" id="scan-create-category" required></select>
+        <input name="piecesPerCarton" type="number" min="1" placeholder="Pièces par carton" required />
+        <input type="hidden" name="barcode" />
+        <div class="modal-actions">
+          <button type="button" id="scan-create-cancel" class="secondary">Annuler</button>
+          <button type="submit">Créer</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modale association code-barres -->
+  <div id="associate-barcode-modal" class="modal hidden">
+    <div class="modal-content">
+      <h3>Associer le code-barres</h3>
+      <p id="associate-barcode-code" class="muted"></p>
+      <select id="associate-barcode-product"></select>
+      <div class="modal-actions">
+        <button type="button" id="associate-barcode-cancel" class="secondary">Annuler</button>
+        <button type="button" id="associate-barcode-ok">Associer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modale saisie manuelle -->
+  <div id="manual-entry-modal" class="modal hidden">
+    <div class="modal-content">
+      <h3 id="manual-entry-title">Ajout manuel</h3>
+      <select id="manual-entry-product"></select>
+      <label>Cartons : <input id="manual-entry-cartons" type="number" min="1" value="1" /></label>
+      <label>Pièces par carton : <input id="manual-entry-pieces" type="number" min="0" /></label>
+      <label>Note (facultatif) : <input id="manual-entry-note" /></label>
+      <div class="modal-actions">
+        <button type="button" id="manual-entry-cancel" class="secondary">Annuler</button>
+        <button type="button" id="manual-entry-ok">Valider</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modale résultats inventaire -->
+  <div id="inventory-results-modal" class="modal hidden">
+    <div class="modal-content">
+      <h3>Résultat de l'inventaire</h3>
+      <ul id="inventory-results-list" class="list"></ul>
+      <div class="modal-actions">
+        <button type="button" id="inventory-results-close" class="secondary">Fermer</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <script src="js/stockStore.js"></script>
   <script src="js/app.js"></script>
 </body>

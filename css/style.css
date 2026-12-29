@@ -48,6 +48,7 @@ input, select, button {
   font-size: 1rem; padding: 10px 12px;
   border-radius: 8px; border: 1px solid #d1d5db;
   background: #fff;
+  width: 100%;
 }
 button {
   background: #1f2937; color: #fff; border: none; cursor: pointer;
@@ -55,7 +56,7 @@ button {
 }
 button:active { opacity: .85; }
 .inline { display: flex; gap: 8px; }
-.inline input { flex: 1; }
+.inline > * { flex: 1; }
 .inline button { white-space: nowrap; }
 
 .muted { color: #6b7280; font-size: 0.9rem; }
@@ -79,10 +80,12 @@ button:active { opacity: .85; }
   flex: 1; background: transparent; color: #6b7280;
   border: none; padding: 12px 4px; font-size: 0.75rem;
   border-radius: 0; font-weight: 500;
+  width: auto;
 }
 .tabbar button.active { color: #1f2937; font-weight: 700; }
 .tabbar button.center {
   color: #fff; background: #1f2937; margin: 6px; border-radius: 999px;
+  flex: 0 0 64px;
 }
 
 .section-title {
@@ -109,18 +112,66 @@ button:active { opacity: .85; }
 .modal-content h3 { margin: 0 0 12px; font-size: 1.05rem; }
 .modal-content label { display: block; font-size: 0.9rem; margin-bottom: 8px; }
 .modal-content select { width: 100%; margin-top: 4px; }
+.modal-content input { margin-top: 4px; }
 .modal-actions {
   display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px;
+  flex-wrap: wrap;
 }
 button.secondary { background: #e5e7eb; color: #111827; }
+button.danger { background: #fee2e2; color: #b91c1c; }
 
 /* Liste compacte */
 .list.compact li { padding: 6px 10px; margin-bottom: 4px; box-shadow: none; background: #f9fafb; }
 
 /* Petits boutons dans les lignes */
-.row-actions { display: flex; gap: 6px; }
+.row-actions { display: flex; gap: 6px; flex-shrink: 0; }
 .row-actions button {
   padding: 6px 10px; font-size: 0.8rem; border-radius: 6px;
-  background: #e5e7eb; color: #111827;
+  background: #e5e7eb; color: #111827; width: auto;
 }
 .row-actions button.danger { background: #fee2e2; color: #b91c1c; }
+
+/* Scanner */
+.mode-selector { display: flex; gap: 6px; margin-bottom: 12px; }
+.mode-selector .mode-btn {
+  flex: 1;
+  padding: 10px;
+  background: #e5e7eb;
+  color: #111827;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 0.9rem;
+  width: auto;
+}
+.mode-selector .mode-btn.active {
+  background: #1f2937;
+  color: #fff;
+}
+
+.reader {
+  width: 100%;
+  max-width: 400px;
+  margin: 0 auto;
+  min-height: 0;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.reader video { width: 100% !important; height: auto !important; border-radius: 8px; }
+
+/* Toast */
+.toast {
+  position: fixed;
+  bottom: 100px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #1f2937;
+  color: #fff;
+  padding: 10px 16px;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  z-index: 100;
+  box-shadow: 0 2px 8px rgba(0,0,0,.2);
+  max-width: 90vw;
+  text-align: center;
+}
+.toast.hidden { display: none; }
