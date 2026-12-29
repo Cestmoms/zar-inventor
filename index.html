@@ -57,6 +57,12 @@
           <button id="add-category" type="button">+ Catégorie</button>
         </div>
       </div>
+
+      <div class="card">
+        <div class="section-title">Catégories</div>
+        <ul id="category-list" class="list"></ul>
+      </div>
+
       <ul id="product-list" class="list"></ul>
     </section>
 
@@ -73,6 +79,44 @@
     <button data-tab="produits">Produits</button>
     <button data-tab="historique">Historique</button>
   </nav>
+
+  <!-- Modale d'édition produit -->
+  <div id="product-modal" class="modal hidden">
+    <div class="modal-content">
+      <h3 id="product-modal-title">Modifier le produit</h3>
+      <form id="product-edit-form">
+        <input name="ref" placeholder="Référence" required />
+        <input name="designation" placeholder="Désignation" required />
+        <select name="category" id="edit-category-select" required></select>
+        <input name="piecesPerCarton" type="number" min="1" placeholder="Pièces par carton" required />
+        <div class="section-title">Codes-barres</div>
+        <ul id="edit-barcode-list" class="list compact"></ul>
+        <div class="inline">
+          <input id="edit-new-barcode" placeholder="Ajouter un code-barres" />
+          <button id="edit-add-barcode" type="button">+</button>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="product-edit-cancel" class="secondary">Annuler</button>
+          <button type="submit">Enregistrer</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modale de suppression catégorie -->
+  <div id="category-delete-modal" class="modal hidden">
+    <div class="modal-content">
+      <h3>Supprimer la catégorie</h3>
+      <p id="category-delete-info" class="muted"></p>
+      <label>Réaffecter les produits vers :
+        <select id="category-delete-target"></select>
+      </label>
+      <div class="modal-actions">
+        <button type="button" id="category-delete-cancel" class="secondary">Annuler</button>
+        <button type="button" id="category-delete-confirm">Supprimer</button>
+      </div>
+    </div>
+  </div>
 
   <script src="js/stockStore.js"></script>
   <script src="js/app.js"></script>
