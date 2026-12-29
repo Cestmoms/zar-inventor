@@ -362,14 +362,38 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function startCamera() {
     if (html5QrCode) return;
+
     if (typeof Html5Qrcode === 'undefined') {
-      alert("La bibliothèque de scan n'est pas chargée. Vérifie ta connexion internet et recharge la page.");
+      alert("La bibliothèque de scan n'est pas chargée.\n\nVérifie que tu es bien connecté à internet et recharge la page (F5).");
       return;
     }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      alert("L'accès caméra n'est pas disponible dans ce contexte.\n\nIl faut :\n- être en HTTPS (ou localhost)\n- un navigateur récent (Chrome, Edge, Safari, Firefox)\n\nSur PC, n'utilise pas l'adresse 192.168.x.x mais http://localhost:3000");
+      return;
+    }
+
     try {
+      let cameras = [];
+      try {
+        cameras = await Html5Qrcode.getCameras();
+      } catch (e) {
+        console.warn('getCameras a échoué :', e);
+      }
+
+      let cameraArg;
+      if (cameras && cameras.length > 0) {
+        const back = cameras.find(c => /back|rear|environ|arrière|arriere/i.test(c.label || ''));
+        const chosen = back || cameras[0];
+        cameraArg = chosen.id;
+        console.log('Caméra utilisée :', chosen.label || chosen.id);
+      } else {
+        cameraArg = { facingMode: "environment" };
+      }
+
       html5QrCode = new Html5Qrcode("reader");
       await html5QrCode.start(
-        { facingMode: "environment" },
+        cameraArg,
         { fps: 10, qrbox: { width: 250, height: 150 } },
         handleBarcode,
         () => {}
@@ -377,7 +401,22 @@ document.addEventListener('DOMContentLoaded', () => {
       el('start-scan').classList.add('hidden');
       el('stop-scan').classList.remove('hidden');
     } catch (err) {
-      alert('Erreur caméra : ' + err.message);
+      let msg = 'inconnue';
+      if (err) {
+        if (typeof err === 'string') msg = err;
+        else if (err.message) msg = err.message;
+        else if (err.name) msg = err.name;
+        else { try { msg = JSON.stringify(err); } catch (e) { msg = String(err); } }
+      }
+      alert(
+        'Erreur caméra : ' + msg +
+        "\n\nVérifie :\n" +
+        "1) que tu as autorisé la caméra (icône cadenas à gauche de l'URL → Paramètres du site → Caméra → Autoriser)\n" +
+        "2) qu'aucune autre app n'utilise la caméra (Teams, Zoom, etc.)\n" +
+        "3) que tu ouvres bien http://localhost:3000 (pas 192.168.x.x) sur PC, ou HTTPS sur iPhone\n" +
+        "4) qu'une caméra est bien branchée/allumée"
+      );
+      try { await html5QrCode?.clear(); } catch (e) {}
       html5QrCode = null;
     }
   }
@@ -386,7 +425,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!html5QrCode) return;
     try {
       await html5QrCode.stop();
-      html5QrCode.clear();
+      await html5QrCode.clear();
     } catch (e) {}
     html5QrCode = null;
     el('start-scan').classList.remove('hidden');
