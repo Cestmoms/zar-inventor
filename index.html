@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#1f2937" />
+  <title>ZarInventor</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>ZarInventor</h1>
+    <span id="online-badge" class="badge">●</span>
+  </header>
+
+  <main id="screens">
+    <section id="screen-dashboard" class="screen active">
+      <h2>Accueil</h2>
+      <div class="card">
+        <div class="totals">
+          <div><span id="total-refs">0</span><small>références</small></div>
+          <div><span id="total-cartons">0</span><small>cartons</small></div>
+          <div><span id="total-pieces">0</span><small>pièces</small></div>
+        </div>
+      </div>
+      <p class="muted">BL en cours, mouvements, alertes : à venir.</p>
+    </section>
+
+    <section id="screen-bl" class="screen">
+      <h2>Bons de livraison</h2>
+      <p class="muted">Import PDF / photo à venir.</p>
+    </section>
+
+    <section id="screen-scan" class="screen">
+      <h2>Scanner</h2>
+      <p class="muted">Scan caméra à venir.</p>
+    </section>
+
+    <section id="screen-produits" class="screen">
+      <h2>Produits</h2>
+      <div class="card">
+        <form id="product-form">
+          <input name="ref" placeholder="Référence (ex. 711463)" required />
+          <input name="barcode" placeholder="Code-barres (optionnel)" />
+          <input name="designation" placeholder="Désignation" required />
+          <select name="category" id="category-select" required>
+            <option value="">— Catégorie —</option>
+          </select>
+          <input name="piecesPerCarton" type="number" min="1" placeholder="Pièces par carton" required />
+          <button type="submit">Ajouter le produit</button>
+        </form>
+        <div class="inline">
+          <input id="new-category" placeholder="Nouvelle catégorie" />
+          <button id="add-category" type="button">+ Catégorie</button>
+        </div>
+      </div>
+      <ul id="product-list" class="list"></ul>
+    </section>
+
+    <section id="screen-historique" class="screen">
+      <h2>Historique</h2>
+      <ul id="movement-list" class="list"></ul>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button data-tab="dashboard">Accueil</button>
+    <button data-tab="bl">BL</button>
+    <button data-tab="scan" class="center">Scanner</button>
+    <button data-tab="produits">Produits</button>
+    <button data-tab="historique">Historique</button>
+  </nav>
+
+  <script src="js/stockStore.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
