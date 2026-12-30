@@ -37,7 +37,6 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   document.querySelector('.tabbar button').classList.add('active');
 
-  // --- Indicateur online/offline ---
   const badge = el('online-badge');
   const setOnline = () => badge.textContent = navigator.onLine ? '● En ligne' : '● Hors ligne';
   window.addEventListener('online', setOnline);
@@ -333,7 +332,6 @@ document.addEventListener('DOMContentLoaded', () => {
     return text;
   }
 
-  // ================= BL — RENDU PDF EN IMAGE (pour OCR) =================
   async function renderPDFPageToDataURL(page, scale = 2) {
     const viewport = page.getViewport({ scale });
     const canvas = document.createElement('canvas');
@@ -363,11 +361,16 @@ document.addEventListener('DOMContentLoaded', () => {
   async function ocrImageDataURL(dataUrl, onProgress) {
     if (typeof Tesseract === 'undefined') throw new Error('Tesseract.js non chargé');
     const worker = await Tesseract.createWorker('fra+eng', 1, {
-      logger: m => {
-        if (onProgress) onProgress(m);
-      }
+      logger: m => { if (onProgress) onProgress(m); }
     });
     try {
+      // Réglages pour mieux gérer les tableaux / lignes
+      try {
+        await worker.setParameters({
+          tessedit_pageseg_mode: '6',            // SINGLE_BLOCK
+          preserve_interword_spaces: '1'
+        });
+      } catch (e) { console.warn('setParameters:', e); }
       const { data: { text } } = await worker.recognize(dataUrl);
       return text;
     } finally {
@@ -390,48 +393,90 @@ document.addEventListener('DOMContentLoaded', () => {
     return allText;
   }
 
-  // ================= BL — PARSING LIGNES =================
+  // ================= NORMALISATION + PARSING LIGNES =================
+  function normalizeOCRText(text) {
+    let t = String(text || '');
+    t = t.replace(/\r\n?/g, '\n');
+    t = t.replace(/[\u00A0\u2007\u202F]/g, ' ');
+    t = t.replace(/\t/g, ' ');
+    t = t.replace(/[ ]{2,}/g, ' ');
+    t = t.split('\n').map(l => l.trim()).join('\n');
+    return t;
+  }
+
+  function isHeaderLine(raw) {
+    return /^(page\s*\d|bon de livraison|date\b|n°\s*(bl|expédition|client|commande|article|colis|palette)|nb\s|nombre\b|total\b|fsc|préparateur|transporteur|port\b|poids|type palette|observation|livr|fournisseur|client\b|code\b|donneur|article\b|tva|sas\b|tel\b|tél\b|email|e-mail|centre éco|avenue|rue\s|cours\s|code contremarque|code motif|code vendeur|votre réf|identification|rc\b|ape\b)/i.test(raw);
+  }
+
   function parseBLLines(text) {
-    const lines = [];
-    const rawLines = text.split('\n').map(l => l.trim()).filter(l => l);
+    const normalized = normalizeOCRText(text);
+    const rawLines = normalized.split('\n').map(l => l.trim()).filter(l => l.length > 5);
+    const results = [];
+    const seen = new Set();
+
     for (const raw of rawLines) {
-      if (/^(page|bon de livraison|date|n°|nb |nombre|total|fsc|préparateur|transporteur|port|poids|type palette|observation|livr|fournisseur|client|code|donneur|n° client|n° commande|n° article)/i.test(raw)) continue;
+      if (isHeaderLine(raw)) continue;
 
-      const parts = raw.split(/\s+/);
-      if (parts.length < 5) continue;
+      // Regroupe les chiffres séparés par un espace (OCR lit parfois "3108 8371 1463 5")
+      const joined = raw.replace(/(\d)\s+(\d)/g, '$1$2');
 
-      const barcodeIdx = parts.findIndex(p => /^\d{13,14}$/.test(p));
-      const barcode = barcodeIdx >= 0 ? parts[barcodeIdx] : '';
-      const ref = parts[0];
-      if (!/^[A-Z0-9\-]{3,}$/.test(ref)) continue;
+      const barcodeMatch = joined.match(/\b(\d{13,14})\b/);
+      const barcode = barcodeMatch ? barcodeMatch[1] : '';
 
-      const numericTail = [];
-      for (let i = parts.length - 1; i >= 0; i--) {
-        if (/^\d+$/.test(parts[i]) || /^\d+-\d+$/.test(parts[i])) {
-          numericTail.unshift(parts[i]);
-        } else break;
+      // Cherche la traîne numérique en fin de ligne : qty colis [n°colis...] [n°palette]
+      const trailing = joined.match(/((?:\d+(?:[-\/]\d+)?\s+)*\d+(?:[-\/]\d+)?)\s*$/);
+      if (!trailing) continue;
+      const tailTokens = trailing[1].split(/\s+/).filter(Boolean);
+      if (tailTokens.length < 2) continue;
+
+      const qty = parseInt(tailTokens[0], 10);
+      const colis = parseInt(tailTokens[1], 10);
+      if (!qty || !colis || colis <= 0) continue;
+      if (qty > 99999 || colis > 9999) continue;
+      if (qty < colis) continue;
+
+      const head = joined.slice(0, joined.length - trailing[1].length).trim();
+      if (!head) continue;
+
+      let ref = '';
+      let designation = head;
+
+      if (barcode) {
+        const barcodeIdx = head.indexOf(barcode);
+        if (barcodeIdx > 0) {
+          const before = head.slice(0, barcodeIdx).trim();
+          const tokens = before.split(/\s+/).filter(Boolean);
+          const last = tokens[tokens.length - 1];
+          if (last && /^[A-Za-z0-9][A-Za-z0-9\-]{2,}$/.test(last)) ref = last;
+          designation = head.slice(barcodeIdx + barcode.length).trim();
+        } else if (barcodeIdx === 0) {
+          designation = head.slice(barcode.length).trim();
+        }
+      } else {
+        const tokens = head.split(/\s+/).filter(Boolean);
+        if (tokens.length > 1 && /^[A-Za-z0-9][A-Za-z0-9\-]{2,10}$/.test(tokens[0]) && /\d/.test(tokens[0])) {
+          ref = tokens[0];
+          designation = head.slice(tokens[0].length).trim();
+        }
       }
-      if (numericTail.length < 2) continue;
 
-      const qty = Number(numericTail[0]);
-      const colis = Number(numericTail[1]);
-      if (!qty || !colis) continue;
+      if (!designation || designation.length < 3) continue;
+      if (!ref && !barcode) continue;
 
-      const designationEnd = parts.length - numericTail.length;
-      const designationStart = barcodeIdx >= 0 ? Math.max(1, barcodeIdx + 1) : 1;
-      const designation = parts.slice(designationStart, designationEnd).join(' ').trim();
-      if (!designation) continue;
+      const key = (ref || '') + '|' + (barcode || '');
+      if (seen.has(key)) continue;
+      seen.add(key);
 
-      lines.push({
-        ref,
-        barcode,
+      results.push({
+        ref: ref || '',
+        barcode: barcode || '',
         designation,
         qty,
         expectedColis: colis,
         piecesPerCarton: Math.max(1, Math.round(qty / colis))
       });
     }
-    return lines;
+    return results;
   }
 
   function fileToDataUrl(file) {
@@ -463,7 +508,38 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function openBLValidationModal({ lines, imagePreview }) {
+  function ensureOCRReparseSection(ocrText, expanded) {
+    const existing = el('bl-ocr-reparse-section');
+    if (existing) existing.remove();
+    if (!ocrText || !ocrText.trim()) return;
+    const formEl = el('bl-validation-form');
+    const actions = formEl.querySelector('.modal-actions');
+    if (!actions) return;
+
+    const section = document.createElement('details');
+    section.id = 'bl-ocr-reparse-section';
+    section.open = !!expanded;
+    section.style.cssText = 'margin: 12px 0; padding: 8px; background: #f9fafb; border-radius: 8px;';
+    section.innerHTML = `
+      <summary style="cursor: pointer; font-size: 0.9rem; font-weight: 600; color: #374151;">
+        📝 Texte OCR brut (${ocrText.length} caractères) — cliquer pour voir / corriger
+      </summary>
+      <textarea id="bl-ocr-textarea" style="width: 100%; min-height: 200px; margin-top: 8px; font-family: monospace; font-size: 0.8rem; padding: 8px; border-radius: 6px; border: 1px solid #d1d5db;">${escapeHtml(ocrText)}</textarea>
+      <button type="button" id="bl-ocr-reparse-btn" class="secondary" style="margin-top: 8px; width: 100%;">🔄 Re-parser ce texte</button>
+    `;
+    actions.parentNode.insertBefore(section, actions);
+
+    section.querySelector('#bl-ocr-reparse-btn').addEventListener('click', () => {
+      const text = section.querySelector('#bl-ocr-textarea').value;
+      const lines = parseBLLines(text);
+      if (lines.length === 0) { showToast('Aucune ligne détectée dans ce texte'); return; }
+      blValidationLines = lines.map(l => ({ ...l, _id: uid() }));
+      renderBLValidationLines();
+      showToast(`${lines.length} ligne(s) détectée(s)`);
+    });
+  }
+
+  function openBLValidationModal({ lines, imagePreview, ocrText }) {
     blValidationLines = lines.map(l => ({ ...l, _id: uid() }));
     if (blValidationLines.length === 0) {
       blValidationLines.push({ ref: '', barcode: '', designation: '', qty: '', expectedColis: 1, _id: uid() });
@@ -484,11 +560,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       preview.innerHTML = `<img src="${imagePreview}" style="max-width: 100%; max-height: 300px; border-radius: 8px;" />`;
       preview.classList.remove('hidden');
-    } else if (preview) {
-      preview.classList.add('hidden');
-    }
+    } else if (preview) preview.classList.add('hidden');
 
     ensureClearLinesButton();
+    ensureOCRReparseSection(ocrText, (lines || []).length === 0);
     renderBLValidationLines();
     el('bl-validation-modal').classList.remove('hidden');
   }
@@ -519,8 +594,7 @@ document.addEventListener('DOMContentLoaded', () => {
     container.querySelectorAll('input').forEach(inp => {
       inp.addEventListener('input', () => {
         const idx = Number(inp.closest('.bl-edit-line').dataset.idx);
-        const field = inp.dataset.field;
-        blValidationLines[idx][field] = inp.value;
+        blValidationLines[idx][inp.dataset.field] = inp.value;
         const line = blValidationLines[idx];
         const qty = Number(line.qty) || 0;
         const colis = Number(line.expectedColis) || 1;
@@ -619,7 +693,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) { alert('Erreur : ' + err.message); }
   });
 
-  // ================= BL — IMPORT FICHIER (TEXTE + OCR) =================
+  // ================= BL — IMPORT FICHIER =================
   el('import-bl-btn').addEventListener('click', () => el('bl-file-input').click());
 
   el('bl-file-input').addEventListener('change', async (e) => {
@@ -634,7 +708,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (file.type === 'application/pdf') {
-      // 1) Essaie extraction texte (PDF textuel)
       let text = '';
       let lines = [];
       try {
@@ -643,11 +716,10 @@ document.addEventListener('DOMContentLoaded', () => {
       } catch (err) { console.warn('extractPDFText:', err); }
 
       if (lines.length > 0) {
-        openBLValidationModal({ lines, imagePreview: null });
+        openBLValidationModal({ lines, imagePreview: null, ocrText: '' });
         return;
       }
 
-      // 2) PDF sans texte -> OCR
       try {
         showOCRProgress(true, 'OCR du PDF en cours…', 0);
         const previewUrl = await renderPDFFirstPage(file);
@@ -657,28 +729,28 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         showOCRProgress(false);
         const ocrLines = parseBLLines(ocrText);
-        if (ocrLines.length === 0) showToast('OCR : aucune ligne détectée, saisie manuelle');
-        openBLValidationModal({ lines: ocrLines, imagePreview: previewUrl });
+        if (ocrLines.length === 0) showToast('OCR : aucune ligne détectée, voir texte OCR');
+        openBLValidationModal({ lines: ocrLines, imagePreview: previewUrl, ocrText });
       } catch (err) {
         showOCRProgress(false);
         alert('Erreur OCR PDF : ' + err.message + '\n\nTu peux saisir le BL à la main.');
-        openBLValidationModal({ lines: [], imagePreview: null });
+        openBLValidationModal({ lines: [], imagePreview: null, ocrText: '' });
       }
     } else if (file.type.startsWith('image/')) {
       try {
         const dataUrl = await fileToDataUrl(file);
-        showOCRProgress(true, 'OCR de l\'image en cours…', 0);
+        showOCRProgress(true, "OCR de l'image en cours…", 0);
         const ocrText = await ocrImageDataURL(dataUrl, (m) => {
           showOCRProgress(true, (m.status || 'OCR…'), m.progress || 0);
         });
         showOCRProgress(false);
         const ocrLines = parseBLLines(ocrText);
-        if (ocrLines.length === 0) showToast('OCR : aucune ligne détectée, saisie manuelle');
-        openBLValidationModal({ lines: ocrLines, imagePreview: dataUrl });
+        if (ocrLines.length === 0) showToast('OCR : aucune ligne détectée, voir texte OCR');
+        openBLValidationModal({ lines: ocrLines, imagePreview: dataUrl, ocrText });
       } catch (err) {
         showOCRProgress(false);
         alert('Erreur OCR image : ' + err.message + '\n\nTu peux saisir le BL à la main.');
-        openBLValidationModal({ lines: [], imagePreview: null });
+        openBLValidationModal({ lines: [], imagePreview: null, ocrText: '' });
       }
     } else {
       alert('Type de fichier non supporté. Utilise un PDF ou une image.');
@@ -890,7 +962,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function startCamera() {
     if (html5QrCode) return;
-    if (typeof Html5Qrcode === 'undefined') { alert("La bibliothèque de scan n'est pas chargée. Vérifie ta connexion internet et recharge la page."); return; }
+    if (typeof Html5Qrcode === 'undefined') { alert("La bibliothèque de scan n'est pas chargée."); return; }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { alert("L'accès caméra n'est pas disponible dans ce contexte."); return; }
     try {
       let cameras = [];
@@ -964,7 +1036,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (bl) {
         const line = findLineForScan(bl, product, code);
         if (!line) {
-          const ok = confirm(`Le produit « ${product.designation} » (${product.ref}) n'est pas dans le BL actif (${bl.number || bl.supplier || 'sans numéro'}).\n\nAjouter quand même (hors BL) ?`);
+          const ok = confirm(`Le produit « ${product.designation} » (${product.ref}) n'est pas dans le BL actif. Ajouter quand même (hors BL) ?`);
           if (!ok) return;
           openScanConfirm(product, null, null);
           return;
@@ -1021,7 +1093,6 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) { alert(err.message); }
   });
 
-  // --- Code-barres inconnu ---
   el('unknown-barcode-cancel').addEventListener('click', () => {
     el('unknown-barcode-modal').classList.add('hidden');
     pendingUnknownBarcode = null;
@@ -1097,7 +1168,6 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) { alert(err.message); }
   });
 
-  // --- Saisie manuelle ---
   el('manual-entry').addEventListener('click', async () => {
     const products = await stockStore.listProducts();
     if (products.length === 0) { alert("Crée d'abord un produit dans l'onglet Produits."); return; }
@@ -1142,7 +1212,6 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) { alert(err.message); }
   });
 
-  // --- Inventaire ---
   el('inventory-toggle').addEventListener('click', () => {
     if (inventorySession.active) openInventoryResults();
     else {
