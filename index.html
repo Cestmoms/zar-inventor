@@ -9,6 +9,7 @@
   <link rel="icon" type="image/png" href="icons/icon-192.png" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
   <link rel="stylesheet" href="css/style.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -31,7 +32,17 @@
 
     <section id="screen-bl" class="screen">
       <h2>Bons de livraison</h2>
-      <p class="muted">Import PDF / photo à venir.</p>
+      <div class="card">
+        <button id="import-bl-btn">📄 Importer un BL (PDF / photo)</button>
+        <input type="file" id="bl-file-input" accept="application/pdf,image/*" hidden />
+      </div>
+
+      <div id="active-bl-container"></div>
+
+      <div class="card">
+        <div class="section-title">Historique des BL</div>
+        <ul id="bl-list" class="list"></ul>
+      </div>
     </section>
 
     <section id="screen-scan" class="screen">
@@ -145,6 +156,7 @@
       <h3 id="scan-confirm-title">Entrée</h3>
       <p id="scan-confirm-product"></p>
       <p id="scan-confirm-stock" class="muted"></p>
+      <p id="scan-confirm-bl" class="muted"></p>
       <label>Pièces dans ce carton :
         <input id="scan-confirm-pieces" type="number" min="0" />
       </label>
@@ -221,6 +233,41 @@
       <ul id="inventory-results-list" class="list"></ul>
       <div class="modal-actions">
         <button type="button" id="inventory-results-close" class="secondary">Fermer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modale validation BL -->
+  <div id="bl-validation-modal" class="modal hidden">
+    <div class="modal-content" style="max-width: 720px;">
+      <h3>Validation du BL</h3>
+      <form id="bl-validation-form">
+        <div class="inline">
+          <input id="bl-supplier" placeholder="Fournisseur" />
+          <input id="bl-number" placeholder="N° BL" />
+        </div>
+        <label>Date : <input id="bl-date" type="date" /></label>
+        <div class="section-title">Lignes</div>
+        <div id="bl-lines-container"></div>
+        <button type="button" id="bl-add-line-btn" class="secondary" style="margin-top:8px;">+ Ajouter une ligne</button>
+        <div class="modal-actions">
+          <button type="button" id="bl-validation-cancel" class="secondary">Annuler</button>
+          <button type="submit" id="bl-validation-validate">Valider l'import</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modale détail BL -->
+  <div id="bl-detail-modal" class="modal hidden">
+    <div class="modal-content" style="max-width: 720px;">
+      <h3 id="bl-detail-title">BL</h3>
+      <p id="bl-detail-info" class="muted"></p>
+      <div id="bl-detail-lines"></div>
+      <div class="modal-actions">
+        <button type="button" id="bl-detail-close" class="secondary">Fermer</button>
+        <button type="button" id="bl-detail-reopen" class="secondary">Rouvrir</button>
+        <button type="button" id="bl-detail-delete" class="danger">Supprimer</button>
       </div>
     </div>
   </div>

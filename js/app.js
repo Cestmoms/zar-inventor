@@ -1,11 +1,12 @@
 document.addEventListener('DOMContentLoaded', () => {
-  // Helpers
+  // ================= HELPERS =================
   function escapeHtml(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => (
       { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]
     ));
   }
   function el(id) { return document.getElementById(id); }
+  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
   function showToast(message, duration = 2200) {
     const t = el('toast');
     t.textContent = message;
@@ -33,6 +34,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (currentTab === 'produits') refreshProductsScreen();
       if (currentTab === 'historique') refreshMovements();
       if (currentTab === 'scan') updateScanUI();
+      if (currentTab === 'bl') refreshBLScreen();
     });
   });
   document.querySelector('.tabbar button').classList.add('active');
@@ -322,12 +324,492 @@ document.addEventListener('DOMContentLoaded', () => {
     }).join('');
   }
 
+  // ================= BL — IMPORT ET PARSING =================
+  async function extractPDFText(file) {
+    if (!window.pdfjsLib) throw new Error('pdf.js non chargé');
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const buf = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+    let text = '';
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      const rows = {};
+      content.items.forEach(item => {
+        const y = Math.round(item.transform[5]);
+        if (!rows[y]) rows[y] = [];
+        rows[y].push({ x: item.transform[4], str: item.str });
+      });
+      const sortedYs = Object.keys(rows).map(Number).sort((a, b) => b - a);
+      for (const y of sortedYs) {
+        const items = rows[y].sort((a, b) => a.x - b.x);
+        text += items.map(i => i.str).join(' ') + '\n';
+      }
+    }
+    return text;
+  }
+
+  function parseBLLines(text) {
+    const lines = [];
+    const rawLines = text.split('\n').map(l => l.trim()).filter(l => l);
+    for (const raw of rawLines) {
+      if (/^(page|bon de livraison|date|n°|nb |nombre|total|fsc|préparateur|transporteur|port|poids|type palette|observation|livr|fournisseur|client|code|donneur|n° client|n° commande|n° article)/i.test(raw)) continue;
+
+      const parts = raw.split(/\s+/);
+      if (parts.length < 5) continue;
+
+      const barcodeIdx = parts.findIndex(p => /^\d{13,14}$/.test(p));
+      const barcode = barcodeIdx >= 0 ? parts[barcodeIdx] : '';
+      const ref = parts[0];
+      if (!/^[A-Z0-9\-]{3,}$/.test(ref)) continue;
+
+      const numericTail = [];
+      for (let i = parts.length - 1; i >= 0; i--) {
+        if (/^\d+$/.test(parts[i]) || /^\d+-\d+$/.test(parts[i])) {
+          numericTail.unshift(parts[i]);
+        } else {
+          break;
+        }
+      }
+      if (numericTail.length < 2) continue;
+
+      const qty = Number(numericTail[0]);
+      const colis = Number(numericTail[1]);
+      if (!qty || !colis) continue;
+
+      const designationEnd = parts.length - numericTail.length;
+      const designationStart = barcodeIdx >= 0 ? Math.max(1, barcodeIdx + 1) : 1;
+      const designation = parts.slice(designationStart, designationEnd).join(' ').trim();
+      if (!designation) continue;
+
+      lines.push({
+        ref,
+        barcode,
+        designation,
+        qty,
+        expectedColis: colis,
+        piecesPerCarton: Math.max(1, Math.round(qty / colis))
+      });
+    }
+    return lines;
+  }
+
+  function fileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(new Error('Lecture image impossible'));
+      r.readAsDataURL(file);
+    });
+  }
+
+  // ================= BL — MODALE DE VALIDATION =================
+  let blValidationLines = [];
+
+  function openBLValidationModal({ lines, imagePreview }) {
+    blValidationLines = lines.map(l => ({ ...l, _id: uid() }));
+    if (blValidationLines.length === 0) {
+      blValidationLines.push({ ref: '', barcode: '', designation: '', qty: '', expectedColis: 1, _id: uid() });
+    }
+
+    el('bl-supplier').value = '';
+    el('bl-number').value = '';
+    el('bl-date').value = new Date().toISOString().slice(0, 10);
+
+    const formEl = el('bl-validation-form');
+    let preview = el('bl-image-preview');
+    if (imagePreview) {
+      if (!preview) {
+        preview = document.createElement('div');
+        preview.id = 'bl-image-preview';
+        preview.style.cssText = 'margin-bottom: 12px; text-align: center;';
+        formEl.insertBefore(preview, formEl.firstChild);
+      }
+      preview.innerHTML = `<img src="${imagePreview}" style="max-width: 100%; max-height: 300px; border-radius: 8px;" />`;
+      preview.classList.remove('hidden');
+    } else if (preview) {
+      preview.classList.add('hidden');
+    }
+
+    renderBLValidationLines();
+    el('bl-validation-modal').classList.remove('hidden');
+  }
+
+  function renderBLValidationLines() {
+    const container = el('bl-lines-container');
+    container.innerHTML = blValidationLines.map((line, idx) => {
+      const qty = Number(line.qty) || 0;
+      const colis = Number(line.expectedColis) || 1;
+      const ppc = colis > 0 ? Math.round(qty / colis) : 0;
+      return `
+        <div class="bl-edit-line" data-idx="${idx}">
+          <div class="bl-edit-line-grid">
+            <input data-field="ref" placeholder="Référence" value="${escapeHtml(line.ref || '')}" />
+            <input data-field="barcode" placeholder="Code-barres" value="${escapeHtml(line.barcode || '')}" />
+            <input data-field="designation" placeholder="Désignation" class="full" value="${escapeHtml(line.designation || '')}" />
+            <input data-field="qty" type="number" placeholder="Qté totale (pièces)" value="${qty || ''}" />
+            <input data-field="expectedColis" type="number" placeholder="Nombre de colis" value="${colis}" />
+          </div>
+          <div class="bl-edit-line-footer">
+            <span>${ppc} pièces / carton</span>
+            <button type="button" data-remove="${idx}" class="danger">Supprimer</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    container.querySelectorAll('input').forEach(inp => {
+      inp.addEventListener('input', () => {
+        const idx = Number(inp.closest('.bl-edit-line').dataset.idx);
+        const field = inp.dataset.field;
+        blValidationLines[idx][field] = inp.value;
+        const line = blValidationLines[idx];
+        const qty = Number(line.qty) || 0;
+        const colis = Number(line.expectedColis) || 1;
+        const ppc = colis > 0 ? Math.round(qty / colis) : 0;
+        inp.closest('.bl-edit-line').querySelector('.bl-edit-line-footer span').textContent = `${ppc} pièces / carton`;
+      });
+    });
+
+    container.querySelectorAll('button[data-remove]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.remove);
+        blValidationLines.splice(idx, 1);
+        if (blValidationLines.length === 0) {
+          blValidationLines.push({ ref: '', barcode: '', designation: '', qty: '', expectedColis: 1, _id: uid() });
+        }
+        renderBLValidationLines();
+      });
+    });
+  }
+
+  el('bl-add-line-btn').addEventListener('click', () => {
+    blValidationLines.push({ ref: '', barcode: '', designation: '', qty: '', expectedColis: 1, _id: uid() });
+    renderBLValidationLines();
+  });
+
+  el('bl-validation-cancel').addEventListener('click', () => {
+    blValidationLines = [];
+    el('bl-validation-modal').classList.add('hidden');
+  });
+
+  async function ensureProductForLine(line) {
+    if (line.barcode) {
+      const p = await stockStore.findProductByBarcode(line.barcode);
+      if (p) return p;
+    }
+    if (line.ref) {
+      const p = await stockStore.findProductByRef(line.ref);
+      if (p) {
+        if (line.barcode && !p.barcodes.includes(line.barcode)) {
+          try { await stockStore.addBarcode(p.id, line.barcode); } catch (e) {}
+        }
+        return p;
+      }
+    }
+    const cats = await stockStore.listCategories();
+    let categoryId;
+    if (cats.length === 0) {
+      const cat = await stockStore.addCategory('À classer');
+      categoryId = cat.id;
+    } else {
+      categoryId = cats[0].id;
+    }
+    return await stockStore.addProduct({
+      ref: line.ref || ('BL-' + Date.now()),
+      barcode: line.barcode || '',
+      designation: line.designation || 'Produit sans nom',
+      categoryId,
+      piecesPerCarton: line.piecesPerCarton || 1
+    });
+  }
+
+  el('bl-validation-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+
+    const supplier = el('bl-supplier').value.trim();
+    const number = el('bl-number').value.trim();
+    const date = el('bl-date').value;
+
+    const validLines = blValidationLines.filter(l => (l.ref || '').trim() && (l.designation || '').trim());
+    if (validLines.length === 0) {
+      alert('Aucune ligne valide (il faut au moins une référence et une désignation).');
+      return;
+    }
+
+    const lines = validLines.map(l => {
+      const qty = Number(l.qty) || 0;
+      const colis = Math.max(1, Number(l.expectedColis) || 1);
+      const ppc = qty > 0 ? Math.max(1, Math.round(qty / colis)) : 1;
+      return {
+        ref: l.ref.trim(),
+        barcode: (l.barcode || '').trim(),
+        designation: l.designation.trim(),
+        expectedColis: colis,
+        piecesPerCarton: ppc
+      };
+    });
+
+    try {
+      for (const line of lines) {
+        const product = await ensureProductForLine(line);
+        line.productId = product.id;
+      }
+      await stockStore.createBL({ supplier, number, date, lines });
+      el('bl-validation-modal').classList.add('hidden');
+      blValidationLines = [];
+      showToast('BL importé');
+      await refreshBLScreen();
+      await refreshProductsScreen();
+    } catch (err) {
+      alert('Erreur : ' + err.message);
+    }
+  });
+
+  // ================= BL — IMPORT DEPUIS FICHIER =================
+  el('import-bl-btn').addEventListener('click', () => {
+    el('bl-file-input').click();
+  });
+
+  el('bl-file-input').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const active = await stockStore.getActiveBL();
+    if (active) {
+      alert(`Un BL est déjà actif (${active.number || active.supplier || 'sans numéro'}). Clôture-le avant d'en importer un nouveau.`);
+      return;
+    }
+
+    if (file.type === 'application/pdf') {
+      try {
+        const text = await extractPDFText(file);
+        const lines = parseBLLines(text);
+        if (lines.length === 0) {
+          showToast('Lecture auto : aucune ligne détectée, saisie manuelle');
+        }
+        openBLValidationModal({ lines, imagePreview: null });
+      } catch (err) {
+        alert('Erreur lecture PDF : ' + err.message + '\n\nTu peux saisir le BL à la main.');
+        openBLValidationModal({ lines: [], imagePreview: null });
+      }
+    } else if (file.type.startsWith('image/')) {
+      try {
+        const dataUrl = await fileToDataUrl(file);
+        openBLValidationModal({ lines: [], imagePreview: dataUrl });
+      } catch (err) {
+        alert(err.message);
+      }
+    } else {
+      alert('Type de fichier non supporté. Utilise un PDF ou une image.');
+    }
+  });
+
+  // ================= BL — AFFICHAGE =================
+  async function refreshBLScreen() {
+    await refreshActiveBL();
+    await refreshBLList();
+  }
+
+  async function refreshActiveBL() {
+    const container = el('active-bl-container');
+    const bl = await stockStore.getActiveBL();
+
+    if (!bl) {
+      container.innerHTML = '';
+      return;
+    }
+
+    const totalExpected = bl.lines.reduce((s, l) => s + (l.expectedColis || 0), 0);
+    const totalScanned = bl.lines.reduce((s, l) => s + (l.scannedColis || 0), 0);
+    const pct = totalExpected > 0 ? Math.min(100, Math.round((totalScanned / totalExpected) * 100)) : 0;
+
+    container.innerHTML = `
+      <div class="card">
+        <div class="section-title">BL actif</div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <div>
+            <strong>${escapeHtml(bl.supplier || 'Sans fournisseur')}</strong>
+            ${bl.number ? ' — N° ' + escapeHtml(bl.number) : ''}
+            <br><small>${escapeHtml(bl.date || '')}</small>
+          </div>
+          <span class="bl-badge open">En cours</span>
+        </div>
+        <div class="bl-stats">
+          <div><strong>${bl.lines.length}</strong><small>lignes</small></div>
+          <div><strong>${totalScanned}/${totalExpected}</strong><small>colis</small></div>
+          <div><strong>${pct}%</strong><small>avancement</small></div>
+        </div>
+        <div class="bl-progress-wrap">
+          <div class="bl-progress-bar">
+            <div class="bl-progress-fill" style="width:${pct}%"></div>
+          </div>
+        </div>
+        <div class="bl-actions">
+          <button id="bl-close-btn" class="danger">Clôturer le BL</button>
+          <button id="bl-view-detail-btn" class="secondary">Voir le détail</button>
+        </div>
+      </div>
+      <div id="bl-lines-display"></div>
+    `;
+
+    const linesContainer = el('bl-lines-display');
+    linesContainer.innerHTML = bl.lines.map(line => {
+      const scanned = line.scannedColis || 0;
+      const expected = line.expectedColis || 0;
+      const remaining = expected - scanned;
+      const done = scanned >= expected && expected > 0;
+      const pctLine = expected > 0 ? Math.min(100, Math.round((scanned / expected) * 100)) : 0;
+      return `
+        <div class="bl-line-card ${done ? 'done' : ''}">
+          <div class="bl-line-header">
+            <div>
+              <div class="bl-line-title">${escapeHtml(line.designation || '—')}</div>
+              <div class="bl-line-meta">
+                Réf : ${escapeHtml(line.ref || '—')}
+                ${line.barcode ? ' · ' + escapeHtml(line.barcode) : ''}
+                · ${line.piecesPerCarton} pcs/carton
+              </div>
+            </div>
+            <span class="bl-badge ${done ? 'closed' : 'open'}">${done ? 'Terminé' : 'En cours'}</span>
+          </div>
+          <div class="bl-line-counts">
+            <span>${scanned} / ${expected} colis</span>
+            <span>${remaining >= 0 ? remaining + ' restant(s)' : Math.abs(remaining) + ' en trop'}</span>
+          </div>
+          <div class="bl-progress-bar" style="margin-top:6px;">
+            <div class="bl-progress-fill" style="width:${pctLine}%; background:${done ? '#16a34a' : '#1f2937'};"></div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    el('bl-close-btn').addEventListener('click', closeActiveBL);
+    el('bl-view-detail-btn').addEventListener('click', () => openBLDetail(bl.id));
+  }
+
+  async function refreshBLList() {
+    const bls = await stockStore.listBLs();
+    const ul = el('bl-list');
+    if (bls.length === 0) {
+      ul.innerHTML = '<li><small>Aucun BL enregistré.</small></li>';
+      return;
+    }
+    ul.innerHTML = bls.map(bl => {
+      const totalExpected = bl.lines.reduce((s, l) => s + (l.expectedColis || 0), 0);
+      const totalScanned = bl.lines.reduce((s, l) => s + (l.scannedColis || 0), 0);
+      const missing = totalExpected - totalScanned;
+      let badgeHtml;
+      if (bl.status === 'open') {
+        badgeHtml = '<span class="bl-badge open">En cours</span>';
+      } else if (missing > 0) {
+        badgeHtml = `<span class="bl-badge gap">Manque ${missing}</span>`;
+      } else {
+        badgeHtml = '<span class="bl-badge closed">Terminé</span>';
+      }
+      return `
+        <li>
+          <div>
+            <strong>${escapeHtml(bl.supplier || 'Sans fournisseur')}</strong>
+            ${bl.number ? ' — N° ' + escapeHtml(bl.number) : ''}
+            <br><small>${escapeHtml(bl.date || '')} · ${bl.lines.length} ligne(s) · ${totalScanned}/${totalExpected} colis</small>
+          </div>
+          <div class="row-actions">
+            ${badgeHtml}
+            <button data-action="view" data-id="${bl.id}">Voir</button>
+          </div>
+        </li>
+      `;
+    }).join('');
+  }
+
+  el('bl-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-action="view"]');
+    if (!btn) return;
+    openBLDetail(btn.dataset.id);
+  });
+
+  async function closeActiveBL() {
+    const bl = await stockStore.getActiveBL();
+    if (!bl) return;
+    const totalExpected = bl.lines.reduce((s, l) => s + (l.expectedColis || 0), 0);
+    const totalScanned = bl.lines.reduce((s, l) => s + (l.scannedColis || 0), 0);
+    const missing = totalExpected - totalScanned;
+
+    let msg = `Clôturer le BL ${bl.number || bl.supplier || ''} ?`;
+    if (missing > 0) {
+      msg += `\n\n⚠️ Il manque ${missing} colis. Tu peux quand même clôturer, l'écart sera affiché dans l'historique.`;
+    } else if (missing < 0) {
+      msg += `\n\n⚠️ Il y a ${Math.abs(missing)} colis en trop scannés.`;
+    }
+    if (!confirm(msg)) return;
+
+    try {
+      await stockStore.closeBL(bl.id);
+      showToast('BL clôturé');
+      await refreshBLScreen();
+    } catch (err) { alert(err.message); }
+  }
+
+  async function openBLDetail(id) {
+    const bl = await stockStore.getBL(id);
+    if (!bl) return;
+
+    el('bl-detail-title').textContent = `BL ${bl.number || bl.supplier || ''}`;
+    el('bl-detail-info').textContent =
+      `${bl.supplier || 'Sans fournisseur'} — ${bl.date || ''} — ${bl.status === 'open' ? 'En cours' : 'Clôturé'}`;
+
+    el('bl-detail-lines').innerHTML = bl.lines.map(line => {
+      const scanned = line.scannedColis || 0;
+      const expected = line.expectedColis || 0;
+      const diff = expected - scanned;
+      const status = diff === 0 ? '✓ complet' : (diff > 0 ? `-${diff} manquant(s)` : `+${-diff} en trop`);
+      const cls = diff === 0 ? 'done' : (diff > 0 ? 'missing' : '');
+      return `
+        <div class="bl-line-card ${cls}">
+          <div class="bl-line-title">${escapeHtml(line.designation || '—')}</div>
+          <div class="bl-line-meta">
+            Réf : ${escapeHtml(line.ref || '—')} · ${scanned}/${expected} colis · ${status}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    el('bl-detail-modal').dataset.blId = id;
+    el('bl-detail-reopen').classList.toggle('hidden', bl.status === 'open');
+    el('bl-detail-modal').classList.remove('hidden');
+  }
+
+  el('bl-detail-close').addEventListener('click', () => {
+    el('bl-detail-modal').classList.add('hidden');
+  });
+  el('bl-detail-reopen').addEventListener('click', async () => {
+    const id = el('bl-detail-modal').dataset.blId;
+    try {
+      await stockStore.reopenBL(id);
+      el('bl-detail-modal').classList.add('hidden');
+      showToast('BL rouvert');
+      await refreshBLScreen();
+    } catch (err) { alert(err.message); }
+  });
+  el('bl-detail-delete').addEventListener('click', async () => {
+    const id = el('bl-detail-modal').dataset.blId;
+    const bl = await stockStore.getBL(id);
+    if (!confirm(`Supprimer définitivement le BL ${bl.number || ''} ?`)) return;
+    try {
+      await stockStore.deleteBL(id);
+      el('bl-detail-modal').classList.add('hidden');
+      showToast('BL supprimé');
+      await refreshBLScreen();
+    } catch (err) { alert(err.message); }
+  });
+
   // ================= SCANNER =================
   let html5QrCode = null;
   let currentScanMode = 'entry';
   let pendingUnknownBarcode = null;
   let scanning = false;
-
   let inventorySession = { active: false, counts: {}, startedAt: null };
 
   document.querySelectorAll('.mode-btn').forEach(btn => {
@@ -362,24 +844,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function startCamera() {
     if (html5QrCode) return;
-
     if (typeof Html5Qrcode === 'undefined') {
-      alert("La bibliothèque de scan n'est pas chargée.\n\nVérifie que tu es bien connecté à internet et recharge la page (F5).");
+      alert("La bibliothèque de scan n'est pas chargée. Vérifie ta connexion internet et recharge la page.");
       return;
     }
-
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      alert("L'accès caméra n'est pas disponible dans ce contexte.\n\nIl faut :\n- être en HTTPS (ou localhost)\n- un navigateur récent (Chrome, Edge, Safari, Firefox)\n\nSur PC, n'utilise pas l'adresse 192.168.x.x mais http://localhost:3000");
+      alert("L'accès caméra n'est pas disponible dans ce contexte. Il faut HTTPS (ou localhost) et un navigateur récent.");
       return;
     }
-
     try {
       let cameras = [];
-      try {
-        cameras = await Html5Qrcode.getCameras();
-      } catch (e) {
-        console.warn('getCameras a échoué :', e);
-      }
+      try { cameras = await Html5Qrcode.getCameras(); } catch (e) { console.warn('getCameras:', e); }
 
       let cameraArg;
       if (cameras && cameras.length > 0) {
@@ -408,14 +883,7 @@ document.addEventListener('DOMContentLoaded', () => {
         else if (err.name) msg = err.name;
         else { try { msg = JSON.stringify(err); } catch (e) { msg = String(err); } }
       }
-      alert(
-        'Erreur caméra : ' + msg +
-        "\n\nVérifie :\n" +
-        "1) que tu as autorisé la caméra (icône cadenas à gauche de l'URL → Paramètres du site → Caméra → Autoriser)\n" +
-        "2) qu'aucune autre app n'utilise la caméra (Teams, Zoom, etc.)\n" +
-        "3) que tu ouvres bien http://localhost:3000 (pas 192.168.x.x) sur PC, ou HTTPS sur iPhone\n" +
-        "4) qu'une caméra est bien branchée/allumée"
-      );
+      alert('Erreur caméra : ' + msg);
       try { await html5QrCode?.clear(); } catch (e) {}
       html5QrCode = null;
     }
@@ -446,6 +914,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function findLineForScan(bl, product, barcode) {
+    if (!bl) return null;
+    const exact = bl.lines.find(l => l.barcode && l.barcode === barcode);
+    if (exact) return exact;
+    const byProduct = bl.lines.filter(l => l.productId === product.id);
+    if (byProduct.length === 0) return null;
+    if (byProduct.length === 1) return byProduct[0];
+    return byProduct.find(l => (l.scannedColis || 0) < l.expectedColis) || byProduct[0];
+  }
+
   async function processBarcode(code) {
     const product = await stockStore.findProductByBarcode(code);
 
@@ -465,18 +943,47 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    openScanConfirm(product);
+    if (currentScanMode === 'entry') {
+      const bl = await stockStore.getActiveBL();
+      if (bl) {
+        const line = findLineForScan(bl, product, code);
+        if (!line) {
+          const ok = confirm(`Le produit « ${product.designation} » (${product.ref}) n'est pas dans le BL actif (${bl.number || bl.supplier || 'sans numéro'}).\n\nAjouter quand même (hors BL) ?`);
+          if (!ok) return;
+          openScanConfirm(product, null, null);
+          return;
+        }
+        openScanConfirm(product, bl, line);
+        return;
+      }
+    }
+
+    openScanConfirm(product, null, null);
   }
 
-  function openScanConfirm(product) {
+  function openScanConfirm(product, bl, blLine) {
     const mode = currentScanMode;
     el('scan-confirm-title').textContent = mode === 'entry' ? 'Entrée' : 'Sortie';
     el('scan-confirm-product').textContent = `${product.ref} — ${product.designation}`;
     el('scan-confirm-stock').textContent = `Stock actuel : ${product.stockCartons} carton(s) · ${product.stockPieces} pièce(s)`;
-    el('scan-confirm-pieces').value = product.piecesPerCarton;
+
+    const blInfo = el('scan-confirm-bl');
+    if (bl && blLine) {
+      const scanned = blLine.scannedColis || 0;
+      const expected = blLine.expectedColis || 0;
+      const remaining = expected - scanned;
+      blInfo.textContent = `BL ${bl.number || bl.supplier || ''} — Ligne : ${scanned}/${expected} colis (reste ${remaining})`;
+      blInfo.classList.remove('hidden');
+    } else {
+      blInfo.classList.add('hidden');
+    }
+
+    el('scan-confirm-pieces').value = blLine ? blLine.piecesPerCarton : product.piecesPerCarton;
     el('scan-confirm-ok').textContent = mode === 'entry' ? 'Ajouter' : 'Retirer';
     el('scan-confirm-ok').dataset.mode = mode;
     el('scan-confirm-ok').dataset.productId = product.id;
+    el('scan-confirm-ok').dataset.blId = bl ? bl.id : '';
+    el('scan-confirm-ok').dataset.blLineId = blLine ? blLine.id : '';
     el('scan-confirm-modal').classList.remove('hidden');
   }
 
@@ -487,11 +994,16 @@ document.addEventListener('DOMContentLoaded', () => {
   el('scan-confirm-ok').addEventListener('click', async () => {
     const mode = el('scan-confirm-ok').dataset.mode;
     const productId = el('scan-confirm-ok').dataset.productId;
+    const blId = el('scan-confirm-ok').dataset.blId;
+    const blLineId = el('scan-confirm-ok').dataset.blLineId;
     const pieces = Number(el('scan-confirm-pieces').value);
     if (isNaN(pieces) || pieces < 0) { alert('Nombre de pièces invalide'); return; }
     try {
       if (mode === 'entry') {
-        const p = await stockStore.addCartons(productId, 1, pieces);
+        const p = await stockStore.addCartons(productId, 1, pieces, '', blId || null);
+        if (blId && blLineId) {
+          await stockStore.incrementBLScanned(blId, blLineId, 1);
+        }
         showToast(`+1 carton · ${pieces} pcs (${p.designation})`);
       } else {
         const p = await stockStore.removeCartons(productId, 1, pieces);
@@ -499,9 +1011,11 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       el('scan-confirm-modal').classList.add('hidden');
       refreshDashboard();
+      if (blId) refreshActiveBL();
     } catch (err) { alert(err.message); }
   });
 
+  // --- Code-barres inconnu ---
   el('unknown-barcode-cancel').addEventListener('click', () => {
     el('unknown-barcode-modal').classList.add('hidden');
     pendingUnknownBarcode = null;
@@ -557,7 +1071,13 @@ document.addEventListener('DOMContentLoaded', () => {
       if (currentScanMode === 'inventory' && inventorySession.active) {
         incrementInventoryCount(p);
       } else if (currentScanMode !== 'inventory') {
-        openScanConfirm(p);
+        const bl = await stockStore.getActiveBL();
+        if (currentScanMode === 'entry' && bl) {
+          const line = findLineForScan(bl, p, (p.barcodes && p.barcodes[0]) || '');
+          openScanConfirm(p, bl, line);
+        } else {
+          openScanConfirm(p, null, null);
+        }
       }
     } catch (err) { alert(err.message); }
   });
@@ -577,11 +1097,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (currentScanMode === 'inventory' && inventorySession.active) {
         incrementInventoryCount(p);
       } else if (currentScanMode !== 'inventory') {
-        openScanConfirm(p);
+        const bl = await stockStore.getActiveBL();
+        if (currentScanMode === 'entry' && bl) {
+          const line = findLineForScan(bl, p, pendingUnknownBarcode || '');
+          openScanConfirm(p, bl, line);
+        } else {
+          openScanConfirm(p, null, null);
+        }
       }
     } catch (err) { alert(err.message); }
   });
 
+  // --- Saisie manuelle ---
   el('manual-entry').addEventListener('click', async () => {
     const products = await stockStore.listProducts();
     if (products.length === 0) {
@@ -642,6 +1169,7 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) { alert(err.message); }
   });
 
+  // --- Inventaire ---
   el('inventory-toggle').addEventListener('click', () => {
     if (inventorySession.active) {
       openInventoryResults();
@@ -744,6 +1272,7 @@ document.addEventListener('DOMContentLoaded', () => {
     await refreshProductsScreen();
     await refreshDashboard();
     updateScanUI();
+    await refreshBLScreen();
   })();
 
   if ('serviceWorker' in navigator) {

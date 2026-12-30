@@ -10,9 +10,15 @@ const stockStore = (() => {
   function load() {
     try {
       const raw = localStorage.getItem(KEY);
-      return raw ? JSON.parse(raw) : { categories: [], products: [], movements: [] };
+      const parsed = raw ? JSON.parse(raw) : null;
+      const base = parsed || { categories: [], products: [], movements: [], bls: [] };
+      if (!base.categories) base.categories = [];
+      if (!base.products) base.products = [];
+      if (!base.movements) base.movements = [];
+      if (!base.bls) base.bls = [];
+      return base;
     } catch (e) {
-      return { categories: [], products: [], movements: [] };
+      return { categories: [], products: [], movements: [], bls: [] };
     }
   }
 
@@ -32,7 +38,7 @@ const stockStore = (() => {
     });
   }
 
-  // --- Catégories ---
+  // ================= CATÉGORIES =================
   async function listCategories() {
     return [...db.categories];
   }
@@ -77,13 +83,18 @@ const stockStore = (() => {
     save();
   }
 
-  // --- Produits ---
+  // ================= PRODUITS =================
   async function listProducts() {
     return [...db.products];
   }
 
   async function getProduct(id) {
     return db.products.find(p => p.id === id) || null;
+  }
+
+  async function findProductByRef(ref) {
+    const r = String(ref || '').trim();
+    return db.products.find(p => p.ref === r) || null;
   }
 
   async function addProduct({ ref, barcode, designation, categoryId, piecesPerCarton }) {
@@ -150,7 +161,7 @@ const stockStore = (() => {
     return db.products.find(p => p.barcodes.includes(code)) || null;
   }
 
-  // --- Mouvements de stock ---
+  // ================= MOUVEMENTS DE STOCK =================
   async function addCartons(productId, cartons, piecesPerCarton, note = '', blId = null) {
     const p = db.products.find(x => x.id === productId);
     if (!p) throw new Error('Produit introuvable');
@@ -222,7 +233,136 @@ const stockStore = (() => {
     return p;
   }
 
-  // --- Totaux ---
+  // ================= BONS DE LIVRAISON =================
+  function normalizeBLLine(line) {
+    const expectedColis = Math.max(1, Number(line.expectedColis) || 1);
+    let piecesPerCarton = Number(line.piecesPerCarton);
+    if (!piecesPerCarton || piecesPerCarton <= 0) {
+      const qty = Number(line.qty);
+      piecesPerCarton = qty && qty > 0 ? Math.max(1, Math.round(qty / expectedColis)) : 1;
+    }
+    return {
+      id: line.id || uid(),
+      ref: String(line.ref || '').trim(),
+      barcode: String(line.barcode || '').trim(),
+      designation: String(line.designation || '').trim(),
+      expectedColis,
+      scannedColis: Math.max(0, Number(line.scannedColis) || 0),
+      piecesPerCarton: Math.max(1, Math.round(piecesPerCarton)),
+      productId: line.productId || null
+    };
+  }
+
+  async function listBLs() {
+    return [...db.bls].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }
+
+  async function getBL(id) {
+    return db.bls.find(b => b.id === id) || null;
+  }
+
+  async function getActiveBL() {
+    return db.bls.find(b => b.status === 'open') || null;
+  }
+
+  async function createBL({ supplier, number, date, lines }) {
+    if (db.bls.find(b => b.status === 'open'))
+      throw new Error('Un BL est déjà actif. Clôture-le avant d\'en ouvrir un autre.');
+
+    const normalizedLines = (lines || []).map(normalizeBLLine).filter(l => l.ref || l.designation || l.barcode);
+    if (normalizedLines.length === 0)
+      throw new Error('Aucune ligne valide dans le BL.');
+
+    const bl = {
+      id: uid(),
+      supplier: String(supplier || '').trim(),
+      number: String(number || '').trim(),
+      date: date || new Date().toISOString().slice(0, 10),
+      createdAt: Date.now(),
+      status: 'open',
+      closedAt: null,
+      lines: normalizedLines
+    };
+    db.bls.push(bl);
+    save();
+    return bl;
+  }
+
+  async function updateBL(id, { supplier, number, date, lines, status }) {
+    const bl = db.bls.find(b => b.id === id);
+    if (!bl) throw new Error('BL introuvable');
+    if (supplier !== undefined) bl.supplier = String(supplier).trim();
+    if (number !== undefined) bl.number = String(number).trim();
+    if (date !== undefined) bl.date = date;
+    if (lines !== undefined) {
+      const normalized = lines.map(normalizeBLLine).filter(l => l.ref || l.designation || l.barcode);
+      if (normalized.length === 0) throw new Error('Aucune ligne valide dans le BL.');
+      bl.lines = normalized;
+    }
+    if (status !== undefined) {
+      if (status === 'open') {
+        const other = db.bls.find(b => b.id !== id && b.status === 'open');
+        if (other) throw new Error('Un autre BL est déjà actif.');
+      }
+      bl.status = status;
+      if (status === 'closed' && !bl.closedAt) bl.closedAt = Date.now();
+      if (status === 'open') bl.closedAt = null;
+    }
+    save();
+    return bl;
+  }
+
+  async function deleteBL(id) {
+    db.bls = db.bls.filter(b => b.id !== id);
+    save();
+  }
+
+  async function closeBL(id) {
+    return updateBL(id, { status: 'closed' });
+  }
+
+  async function reopenBL(id) {
+    return updateBL(id, { status: 'open' });
+  }
+
+  async function incrementBLScanned(blId, lineId, count = 1) {
+    const bl = db.bls.find(b => b.id === blId);
+    if (!bl) throw new Error('BL introuvable');
+    const line = bl.lines.find(l => l.id === lineId);
+    if (!line) throw new Error('Ligne de BL introuvable');
+    line.scannedColis = (Number(line.scannedColis) || 0) + Number(count);
+    save();
+    return line;
+  }
+
+  async function setBLLineProduct(blId, lineId, productId) {
+    const bl = db.bls.find(b => b.id === blId);
+    if (!bl) throw new Error('BL introuvable');
+    const line = bl.lines.find(l => l.id === lineId);
+    if (!line) throw new Error('Ligne de BL introuvable');
+    line.productId = productId;
+    save();
+    return line;
+  }
+
+  function findLineInBL(bl, { barcode, ref }) {
+    if (!bl) return null;
+    const bc = String(barcode || '').trim();
+    const rf = String(ref || '').trim();
+    return bl.lines.find(l =>
+      (bc && l.barcode && l.barcode === bc) ||
+      (rf && l.ref && l.ref === rf)
+    ) || null;
+  }
+
+  async function findLineInActiveBL({ barcode, ref }) {
+    const bl = await getActiveBL();
+    if (!bl) return null;
+    const line = findLineInBL(bl, { barcode, ref });
+    return line ? { bl, line } : null;
+  }
+
+  // ================= TOTAUX / HISTORIQUE =================
   async function totals() {
     return db.products.reduce(
       (acc, p) => {
@@ -240,11 +380,18 @@ const stockStore = (() => {
   }
 
   return {
-    listCategories, addCategory, renameCategory,
-    productsInCategory, deleteCategory,
-    listProducts, getProduct, addProduct, updateProduct, deleteProduct,
+    // catégories
+    listCategories, addCategory, renameCategory, productsInCategory, deleteCategory,
+    // produits
+    listProducts, getProduct, findProductByRef, addProduct, updateProduct, deleteProduct,
     addBarcode, removeBarcode, findProductByBarcode,
+    // stock
     addCartons, removeCartons, adjustStock,
+    // BL
+    listBLs, getBL, getActiveBL, createBL, updateBL, deleteBL,
+    closeBL, reopenBL, incrementBLScanned, setBLLineProduct,
+    findLineInActiveBL,
+    // divers
     totals, listMovements
   };
 })();
