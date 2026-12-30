@@ -22,9 +22,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   tabs.forEach(btn => {
     btn.addEventListener('click', () => {
-      if (currentTab === 'scan' && btn.dataset.tab !== 'scan') {
-        stopCamera();
-      }
+      if (currentTab === 'scan' && btn.dataset.tab !== 'scan') stopCamera();
       tabs.forEach(b => b.classList.remove('active'));
       screens.forEach(s => s.classList.remove('active'));
       btn.classList.add('active');
@@ -129,16 +127,12 @@ document.addEventListener('DOMContentLoaded', () => {
     info.textContent = `Cette catégorie contient ${products.length} produit(s). Choisis la catégorie de destination :`;
     const others = cats.filter(c => c.id !== id);
     targetSelect.innerHTML = others.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
-    if (others.length === 0) {
-      info.textContent = 'Impossible de supprimer : aucune autre catégorie disponible.';
-    }
+    if (others.length === 0) info.textContent = 'Impossible de supprimer : aucune autre catégorie disponible.';
     modal.dataset.categoryId = id;
     modal.classList.remove('hidden');
   }
 
-  el('category-delete-cancel').addEventListener('click', () => {
-    el('category-delete-modal').classList.add('hidden');
-  });
+  el('category-delete-cancel').addEventListener('click', () => el('category-delete-modal').classList.add('hidden'));
   el('category-delete-confirm').addEventListener('click', async () => {
     const modal = el('category-delete-modal');
     const id = modal.dataset.categoryId;
@@ -203,9 +197,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const btn = e.target.closest('button');
     if (!btn) return;
     const id = btn.dataset.id;
-    if (btn.dataset.action === 'edit') {
-      openProductModal(id);
-    } else if (btn.dataset.action === 'delete') {
+    if (btn.dataset.action === 'edit') openProductModal(id);
+    else if (btn.dataset.action === 'delete') {
       const p = await stockStore.getProduct(id);
       if (confirm(`Supprimer le produit « ${p.designation} » ?`)) {
         await stockStore.deleteProduct(id);
@@ -226,22 +219,17 @@ document.addEventListener('DOMContentLoaded', () => {
     f.ref.value = p.ref;
     f.designation.value = p.designation;
     f.piecesPerCarton.value = p.piecesPerCarton;
-
     const cats = await stockStore.listCategories();
     const editCat = el('edit-category-select');
     editCat.innerHTML = cats.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
     editCat.value = p.categoryId;
-
     renderEditBarcodes(p.barcodes);
     modal.classList.remove('hidden');
   }
 
   function renderEditBarcodes(barcodes) {
     const ul = el('edit-barcode-list');
-    if (!barcodes.length) {
-      ul.innerHTML = '<li><small>Aucun code-barres</small></li>';
-      return;
-    }
+    if (!barcodes.length) { ul.innerHTML = '<li><small>Aucun code-barres</small></li>'; return; }
     ul.innerHTML = barcodes.map(b => `
       <li>
         <span>${escapeHtml(b)}</span>
@@ -253,9 +241,8 @@ document.addEventListener('DOMContentLoaded', () => {
   el('edit-barcode-list').addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-remove]');
     if (!btn || !editingProductId) return;
-    const code = btn.dataset.remove;
     try {
-      const p = await stockStore.removeBarcode(editingProductId, code);
+      const p = await stockStore.removeBarcode(editingProductId, btn.dataset.remove);
       renderEditBarcodes(p.barcodes);
     } catch (err) { alert(err.message); }
   });
@@ -305,10 +292,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function refreshMovements() {
     const movements = await stockStore.listMovements();
     const ul = el('movement-list');
-    if (movements.length === 0) {
-      ul.innerHTML = '<li><small>Aucun mouvement.</small></li>';
-      return;
-    }
+    if (movements.length === 0) { ul.innerHTML = '<li><small>Aucun mouvement.</small></li>'; return; }
     const typeLabel = { entry: 'Entrée', exit: 'Sortie', inventory: 'Inventaire' };
     ul.innerHTML = movements.slice(0, 200).map(m => {
       const d = new Date(m.date).toLocaleString('fr-FR');
@@ -324,7 +308,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }).join('');
   }
 
-  // ================= BL — IMPORT ET PARSING =================
+  // ================= BL — EXTRACTION TEXTE PDF =================
   async function extractPDFText(file) {
     if (!window.pdfjsLib) throw new Error('pdf.js non chargé');
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -349,6 +333,64 @@ document.addEventListener('DOMContentLoaded', () => {
     return text;
   }
 
+  // ================= BL — RENDU PDF EN IMAGE (pour OCR) =================
+  async function renderPDFPageToDataURL(page, scale = 2) {
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext('2d');
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    return canvas.toDataURL('image/png');
+  }
+
+  async function renderPDFFirstPage(file) {
+    const buf = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+    const page = await pdf.getPage(1);
+    return await renderPDFPageToDataURL(page, 2);
+  }
+
+  // ================= OCR =================
+  function showOCRProgress(show, text, pct) {
+    const box = el('ocr-progress');
+    if (!show) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    el('ocr-progress-text').textContent = text || 'OCR en cours…';
+    el('ocr-progress-fill').style.width = Math.round((pct || 0) * 100) + '%';
+  }
+
+  async function ocrImageDataURL(dataUrl, onProgress) {
+    if (typeof Tesseract === 'undefined') throw new Error('Tesseract.js non chargé');
+    const worker = await Tesseract.createWorker('fra+eng', 1, {
+      logger: m => {
+        if (onProgress) onProgress(m);
+      }
+    });
+    try {
+      const { data: { text } } = await worker.recognize(dataUrl);
+      return text;
+    } finally {
+      await worker.terminate();
+    }
+  }
+
+  async function ocrPDF(file, onProgress) {
+    const buf = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+    let allText = '';
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const dataUrl = await renderPDFPageToDataURL(page, 2);
+      const text = await ocrImageDataURL(dataUrl, (m) => {
+        if (onProgress) onProgress({ page: i, total: pdf.numPages, progress: m.progress, status: m.status });
+      });
+      allText += text + '\n';
+    }
+    return allText;
+  }
+
+  // ================= BL — PARSING LIGNES =================
   function parseBLLines(text) {
     const lines = [];
     const rawLines = text.split('\n').map(l => l.trim()).filter(l => l);
@@ -367,9 +409,7 @@ document.addEventListener('DOMContentLoaded', () => {
       for (let i = parts.length - 1; i >= 0; i--) {
         if (/^\d+$/.test(parts[i]) || /^\d+-\d+$/.test(parts[i])) {
           numericTail.unshift(parts[i]);
-        } else {
-          break;
-        }
+        } else break;
       }
       if (numericTail.length < 2) continue;
 
@@ -403,8 +443,25 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // ================= BL — MODALE DE VALIDATION =================
+  // ================= BL — MODALE VALIDATION =================
   let blValidationLines = [];
+
+  function ensureClearLinesButton() {
+    if (el('bl-clear-lines-btn')) return;
+    const actions = el('bl-validation-form').querySelector('.modal-actions');
+    if (!actions) return;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'bl-clear-lines-btn';
+    btn.className = 'secondary';
+    btn.textContent = 'Vider et saisir à la main';
+    btn.style.marginRight = 'auto';
+    actions.insertBefore(btn, actions.firstChild);
+    btn.addEventListener('click', () => {
+      blValidationLines = [{ ref: '', barcode: '', designation: '', qty: '', expectedColis: 1, _id: uid() }];
+      renderBLValidationLines();
+    });
+  }
 
   function openBLValidationModal({ lines, imagePreview }) {
     blValidationLines = lines.map(l => ({ ...l, _id: uid() }));
@@ -431,6 +488,7 @@ document.addEventListener('DOMContentLoaded', () => {
       preview.classList.add('hidden');
     }
 
+    ensureClearLinesButton();
     renderBLValidationLines();
     el('bl-validation-modal').classList.remove('hidden');
   }
@@ -512,9 +570,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (cats.length === 0) {
       const cat = await stockStore.addCategory('À classer');
       categoryId = cat.id;
-    } else {
-      categoryId = cats[0].id;
-    }
+    } else categoryId = cats[0].id;
     return await stockStore.addProduct({
       ref: line.ref || ('BL-' + Date.now()),
       barcode: line.barcode || '',
@@ -526,7 +582,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   el('bl-validation-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-
     const supplier = el('bl-supplier').value.trim();
     const number = el('bl-number').value.trim();
     const date = el('bl-date').value;
@@ -561,15 +616,11 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast('BL importé');
       await refreshBLScreen();
       await refreshProductsScreen();
-    } catch (err) {
-      alert('Erreur : ' + err.message);
-    }
+    } catch (err) { alert('Erreur : ' + err.message); }
   });
 
-  // ================= BL — IMPORT DEPUIS FICHIER =================
-  el('import-bl-btn').addEventListener('click', () => {
-    el('bl-file-input').click();
-  });
+  // ================= BL — IMPORT FICHIER (TEXTE + OCR) =================
+  el('import-bl-btn').addEventListener('click', () => el('bl-file-input').click());
 
   el('bl-file-input').addEventListener('change', async (e) => {
     const file = e.target.files[0];
@@ -583,23 +634,51 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (file.type === 'application/pdf') {
+      // 1) Essaie extraction texte (PDF textuel)
+      let text = '';
+      let lines = [];
       try {
-        const text = await extractPDFText(file);
-        const lines = parseBLLines(text);
-        if (lines.length === 0) {
-          showToast('Lecture auto : aucune ligne détectée, saisie manuelle');
-        }
+        text = await extractPDFText(file);
+        lines = parseBLLines(text);
+      } catch (err) { console.warn('extractPDFText:', err); }
+
+      if (lines.length > 0) {
         openBLValidationModal({ lines, imagePreview: null });
+        return;
+      }
+
+      // 2) PDF sans texte -> OCR
+      try {
+        showOCRProgress(true, 'OCR du PDF en cours…', 0);
+        const previewUrl = await renderPDFFirstPage(file);
+        const ocrText = await ocrPDF(file, (p) => {
+          const base = p.total > 1 ? `Page ${p.page}/${p.total} — ` : '';
+          showOCRProgress(true, base + (p.status || 'OCR…'), p.progress || 0);
+        });
+        showOCRProgress(false);
+        const ocrLines = parseBLLines(ocrText);
+        if (ocrLines.length === 0) showToast('OCR : aucune ligne détectée, saisie manuelle');
+        openBLValidationModal({ lines: ocrLines, imagePreview: previewUrl });
       } catch (err) {
-        alert('Erreur lecture PDF : ' + err.message + '\n\nTu peux saisir le BL à la main.');
+        showOCRProgress(false);
+        alert('Erreur OCR PDF : ' + err.message + '\n\nTu peux saisir le BL à la main.');
         openBLValidationModal({ lines: [], imagePreview: null });
       }
     } else if (file.type.startsWith('image/')) {
       try {
         const dataUrl = await fileToDataUrl(file);
-        openBLValidationModal({ lines: [], imagePreview: dataUrl });
+        showOCRProgress(true, 'OCR de l\'image en cours…', 0);
+        const ocrText = await ocrImageDataURL(dataUrl, (m) => {
+          showOCRProgress(true, (m.status || 'OCR…'), m.progress || 0);
+        });
+        showOCRProgress(false);
+        const ocrLines = parseBLLines(ocrText);
+        if (ocrLines.length === 0) showToast('OCR : aucune ligne détectée, saisie manuelle');
+        openBLValidationModal({ lines: ocrLines, imagePreview: dataUrl });
       } catch (err) {
-        alert(err.message);
+        showOCRProgress(false);
+        alert('Erreur OCR image : ' + err.message + '\n\nTu peux saisir le BL à la main.');
+        openBLValidationModal({ lines: [], imagePreview: null });
       }
     } else {
       alert('Type de fichier non supporté. Utilise un PDF ou une image.');
@@ -615,11 +694,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function refreshActiveBL() {
     const container = el('active-bl-container');
     const bl = await stockStore.getActiveBL();
-
-    if (!bl) {
-      container.innerHTML = '';
-      return;
-    }
+    if (!bl) { container.innerHTML = ''; return; }
 
     const totalExpected = bl.lines.reduce((s, l) => s + (l.expectedColis || 0), 0);
     const totalScanned = bl.lines.reduce((s, l) => s + (l.scannedColis || 0), 0);
@@ -642,9 +717,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <div><strong>${pct}%</strong><small>avancement</small></div>
         </div>
         <div class="bl-progress-wrap">
-          <div class="bl-progress-bar">
-            <div class="bl-progress-fill" style="width:${pct}%"></div>
-          </div>
+          <div class="bl-progress-bar"><div class="bl-progress-fill" style="width:${pct}%"></div></div>
         </div>
         <div class="bl-actions">
           <button id="bl-close-btn" class="danger">Clôturer le BL</button>
@@ -692,22 +765,15 @@ document.addEventListener('DOMContentLoaded', () => {
   async function refreshBLList() {
     const bls = await stockStore.listBLs();
     const ul = el('bl-list');
-    if (bls.length === 0) {
-      ul.innerHTML = '<li><small>Aucun BL enregistré.</small></li>';
-      return;
-    }
+    if (bls.length === 0) { ul.innerHTML = '<li><small>Aucun BL enregistré.</small></li>'; return; }
     ul.innerHTML = bls.map(bl => {
       const totalExpected = bl.lines.reduce((s, l) => s + (l.expectedColis || 0), 0);
       const totalScanned = bl.lines.reduce((s, l) => s + (l.scannedColis || 0), 0);
       const missing = totalExpected - totalScanned;
       let badgeHtml;
-      if (bl.status === 'open') {
-        badgeHtml = '<span class="bl-badge open">En cours</span>';
-      } else if (missing > 0) {
-        badgeHtml = `<span class="bl-badge gap">Manque ${missing}</span>`;
-      } else {
-        badgeHtml = '<span class="bl-badge closed">Terminé</span>';
-      }
+      if (bl.status === 'open') badgeHtml = '<span class="bl-badge open">En cours</span>';
+      else if (missing > 0) badgeHtml = `<span class="bl-badge gap">Manque ${missing}</span>`;
+      else badgeHtml = '<span class="bl-badge closed">Terminé</span>';
       return `
         <li>
           <div>
@@ -736,15 +802,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const totalExpected = bl.lines.reduce((s, l) => s + (l.expectedColis || 0), 0);
     const totalScanned = bl.lines.reduce((s, l) => s + (l.scannedColis || 0), 0);
     const missing = totalExpected - totalScanned;
-
     let msg = `Clôturer le BL ${bl.number || bl.supplier || ''} ?`;
-    if (missing > 0) {
-      msg += `\n\n⚠️ Il manque ${missing} colis. Tu peux quand même clôturer, l'écart sera affiché dans l'historique.`;
-    } else if (missing < 0) {
-      msg += `\n\n⚠️ Il y a ${Math.abs(missing)} colis en trop scannés.`;
-    }
+    if (missing > 0) msg += `\n\n⚠️ Il manque ${missing} colis. Tu peux quand même clôturer, l'écart sera affiché dans l'historique.`;
+    else if (missing < 0) msg += `\n\n⚠️ Il y a ${Math.abs(missing)} colis en trop scannés.`;
     if (!confirm(msg)) return;
-
     try {
       await stockStore.closeBL(bl.id);
       showToast('BL clôturé');
@@ -755,11 +816,8 @@ document.addEventListener('DOMContentLoaded', () => {
   async function openBLDetail(id) {
     const bl = await stockStore.getBL(id);
     if (!bl) return;
-
     el('bl-detail-title').textContent = `BL ${bl.number || bl.supplier || ''}`;
-    el('bl-detail-info').textContent =
-      `${bl.supplier || 'Sans fournisseur'} — ${bl.date || ''} — ${bl.status === 'open' ? 'En cours' : 'Clôturé'}`;
-
+    el('bl-detail-info').textContent = `${bl.supplier || 'Sans fournisseur'} — ${bl.date || ''} — ${bl.status === 'open' ? 'En cours' : 'Clôturé'}`;
     el('bl-detail-lines').innerHTML = bl.lines.map(line => {
       const scanned = line.scannedColis || 0;
       const expected = line.expectedColis || 0;
@@ -769,21 +827,16 @@ document.addEventListener('DOMContentLoaded', () => {
       return `
         <div class="bl-line-card ${cls}">
           <div class="bl-line-title">${escapeHtml(line.designation || '—')}</div>
-          <div class="bl-line-meta">
-            Réf : ${escapeHtml(line.ref || '—')} · ${scanned}/${expected} colis · ${status}
-          </div>
+          <div class="bl-line-meta">Réf : ${escapeHtml(line.ref || '—')} · ${scanned}/${expected} colis · ${status}</div>
         </div>
       `;
     }).join('');
-
     el('bl-detail-modal').dataset.blId = id;
     el('bl-detail-reopen').classList.toggle('hidden', bl.status === 'open');
     el('bl-detail-modal').classList.remove('hidden');
   }
 
-  el('bl-detail-close').addEventListener('click', () => {
-    el('bl-detail-modal').classList.add('hidden');
-  });
+  el('bl-detail-close').addEventListener('click', () => el('bl-detail-modal').classList.add('hidden'));
   el('bl-detail-reopen').addEventListener('click', async () => {
     const id = el('bl-detail-modal').dataset.blId;
     try {
@@ -826,17 +879,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (currentScanMode === 'inventory') {
       invInfo.classList.remove('hidden');
       const btn = el('inventory-toggle');
-      if (inventorySession.active) {
-        btn.textContent = "Terminer l'inventaire";
-        btn.classList.add('danger');
-      } else {
-        btn.textContent = "Démarrer l'inventaire";
-        btn.classList.remove('danger');
-      }
+      if (inventorySession.active) { btn.textContent = "Terminer l'inventaire"; btn.classList.add('danger'); }
+      else { btn.textContent = "Démarrer l'inventaire"; btn.classList.remove('danger'); }
       refreshInventoryList();
-    } else {
-      invInfo.classList.add('hidden');
-    }
+    } else invInfo.classList.add('hidden');
   }
 
   el('start-scan').addEventListener('click', startCamera);
@@ -844,35 +890,20 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function startCamera() {
     if (html5QrCode) return;
-    if (typeof Html5Qrcode === 'undefined') {
-      alert("La bibliothèque de scan n'est pas chargée. Vérifie ta connexion internet et recharge la page.");
-      return;
-    }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      alert("L'accès caméra n'est pas disponible dans ce contexte. Il faut HTTPS (ou localhost) et un navigateur récent.");
-      return;
-    }
+    if (typeof Html5Qrcode === 'undefined') { alert("La bibliothèque de scan n'est pas chargée. Vérifie ta connexion internet et recharge la page."); return; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { alert("L'accès caméra n'est pas disponible dans ce contexte."); return; }
     try {
       let cameras = [];
       try { cameras = await Html5Qrcode.getCameras(); } catch (e) { console.warn('getCameras:', e); }
-
       let cameraArg;
       if (cameras && cameras.length > 0) {
         const back = cameras.find(c => /back|rear|environ|arrière|arriere/i.test(c.label || ''));
         const chosen = back || cameras[0];
         cameraArg = chosen.id;
         console.log('Caméra utilisée :', chosen.label || chosen.id);
-      } else {
-        cameraArg = { facingMode: "environment" };
-      }
-
+      } else cameraArg = { facingMode: "environment" };
       html5QrCode = new Html5Qrcode("reader");
-      await html5QrCode.start(
-        cameraArg,
-        { fps: 10, qrbox: { width: 250, height: 150 } },
-        handleBarcode,
-        () => {}
-      );
+      await html5QrCode.start(cameraArg, { fps: 10, qrbox: { width: 250, height: 150 } }, handleBarcode, () => {});
       el('start-scan').classList.add('hidden');
       el('stop-scan').classList.remove('hidden');
     } catch (err) {
@@ -891,27 +922,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function stopCamera() {
     if (!html5QrCode) return;
-    try {
-      await html5QrCode.stop();
-      await html5QrCode.clear();
-    } catch (e) {}
+    try { await html5QrCode.stop(); await html5QrCode.clear(); } catch (e) {}
     html5QrCode = null;
     el('start-scan').classList.remove('hidden');
     el('stop-scan').classList.add('hidden');
   }
 
-  window.addEventListener('beforeunload', () => {
-    if (html5QrCode) html5QrCode.stop().catch(() => {});
-  });
+  window.addEventListener('beforeunload', () => { if (html5QrCode) html5QrCode.stop().catch(() => {}); });
 
   async function handleBarcode(code) {
     if (scanning) return;
     scanning = true;
-    try {
-      await processBarcode(code);
-    } finally {
-      setTimeout(() => { scanning = false; }, 800);
-    }
+    try { await processBarcode(code); } finally { setTimeout(() => { scanning = false; }, 800); }
   }
 
   function findLineForScan(bl, product, barcode) {
@@ -926,23 +948,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   async function processBarcode(code) {
     const product = await stockStore.findProductByBarcode(code);
-
     if (!product) {
       pendingUnknownBarcode = code;
       el('unknown-barcode-info').textContent = `Code-barres : ${code}`;
       el('unknown-barcode-modal').classList.remove('hidden');
       return;
     }
-
     if (currentScanMode === 'inventory') {
-      if (!inventorySession.active) {
-        alert("Démarre l'inventaire d'abord.");
-        return;
-      }
+      if (!inventorySession.active) { alert("Démarre l'inventaire d'abord."); return; }
       incrementInventoryCount(product);
       return;
     }
-
     if (currentScanMode === 'entry') {
       const bl = await stockStore.getActiveBL();
       if (bl) {
@@ -957,7 +973,6 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
     }
-
     openScanConfirm(product, null, null);
   }
 
@@ -966,7 +981,6 @@ document.addEventListener('DOMContentLoaded', () => {
     el('scan-confirm-title').textContent = mode === 'entry' ? 'Entrée' : 'Sortie';
     el('scan-confirm-product').textContent = `${product.ref} — ${product.designation}`;
     el('scan-confirm-stock').textContent = `Stock actuel : ${product.stockCartons} carton(s) · ${product.stockPieces} pièce(s)`;
-
     const blInfo = el('scan-confirm-bl');
     if (bl && blLine) {
       const scanned = blLine.scannedColis || 0;
@@ -974,10 +988,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const remaining = expected - scanned;
       blInfo.textContent = `BL ${bl.number || bl.supplier || ''} — Ligne : ${scanned}/${expected} colis (reste ${remaining})`;
       blInfo.classList.remove('hidden');
-    } else {
-      blInfo.classList.add('hidden');
-    }
-
+    } else blInfo.classList.add('hidden');
     el('scan-confirm-pieces').value = blLine ? blLine.piecesPerCarton : product.piecesPerCarton;
     el('scan-confirm-ok').textContent = mode === 'entry' ? 'Ajouter' : 'Retirer';
     el('scan-confirm-ok').dataset.mode = mode;
@@ -987,10 +998,7 @@ document.addEventListener('DOMContentLoaded', () => {
     el('scan-confirm-modal').classList.remove('hidden');
   }
 
-  el('scan-confirm-cancel').addEventListener('click', () => {
-    el('scan-confirm-modal').classList.add('hidden');
-  });
-
+  el('scan-confirm-cancel').addEventListener('click', () => el('scan-confirm-modal').classList.add('hidden'));
   el('scan-confirm-ok').addEventListener('click', async () => {
     const mode = el('scan-confirm-ok').dataset.mode;
     const productId = el('scan-confirm-ok').dataset.productId;
@@ -1001,9 +1009,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       if (mode === 'entry') {
         const p = await stockStore.addCartons(productId, 1, pieces, '', blId || null);
-        if (blId && blLineId) {
-          await stockStore.incrementBLScanned(blId, blLineId, 1);
-        }
+        if (blId && blLineId) await stockStore.incrementBLScanned(blId, blLineId, 1);
         showToast(`+1 carton · ${pieces} pcs (${p.designation})`);
       } else {
         const p = await stockStore.removeCartons(productId, 1, pieces);
@@ -1020,30 +1026,20 @@ document.addEventListener('DOMContentLoaded', () => {
     el('unknown-barcode-modal').classList.add('hidden');
     pendingUnknownBarcode = null;
   });
-
   el('unknown-barcode-create').addEventListener('click', async () => {
     el('unknown-barcode-modal').classList.add('hidden');
     const f = el('scan-create-product-form');
     f.barcode.value = pendingUnknownBarcode;
     const cats = await stockStore.listCategories();
-    if (cats.length === 0) {
-      alert("Crée d'abord au moins une catégorie dans l'onglet Produits.");
-      pendingUnknownBarcode = null;
-      return;
-    }
+    if (cats.length === 0) { alert("Crée d'abord au moins une catégorie dans l'onglet Produits."); pendingUnknownBarcode = null; return; }
     el('scan-create-category').innerHTML = cats.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
     el('scan-create-product-modal').classList.remove('hidden');
   });
-
   el('unknown-barcode-associate').addEventListener('click', async () => {
     el('unknown-barcode-modal').classList.add('hidden');
     el('associate-barcode-code').textContent = `Code-barres à associer : ${pendingUnknownBarcode}`;
     const products = await stockStore.listProducts();
-    if (products.length === 0) {
-      alert("Aucun produit existant. Crée d'abord un produit.");
-      pendingUnknownBarcode = null;
-      return;
-    }
+    if (products.length === 0) { alert("Aucun produit existant. Crée d'abord un produit."); pendingUnknownBarcode = null; return; }
     el('associate-barcode-product').innerHTML = products.map(p => `<option value="${p.id}">${escapeHtml(p.ref)} — ${escapeHtml(p.designation)}</option>`).join('');
     el('associate-barcode-modal').classList.remove('hidden');
   });
@@ -1052,7 +1048,6 @@ document.addEventListener('DOMContentLoaded', () => {
     el('scan-create-product-modal').classList.add('hidden');
     pendingUnknownBarcode = null;
   });
-
   el('scan-create-product-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -1068,16 +1063,13 @@ document.addEventListener('DOMContentLoaded', () => {
       pendingUnknownBarcode = null;
       e.target.reset();
       showToast(`Produit créé : ${p.designation}`);
-      if (currentScanMode === 'inventory' && inventorySession.active) {
-        incrementInventoryCount(p);
-      } else if (currentScanMode !== 'inventory') {
+      if (currentScanMode === 'inventory' && inventorySession.active) incrementInventoryCount(p);
+      else if (currentScanMode !== 'inventory') {
         const bl = await stockStore.getActiveBL();
         if (currentScanMode === 'entry' && bl) {
           const line = findLineForScan(bl, p, (p.barcodes && p.barcodes[0]) || '');
           openScanConfirm(p, bl, line);
-        } else {
-          openScanConfirm(p, null, null);
-        }
+        } else openScanConfirm(p, null, null);
       }
     } catch (err) { alert(err.message); }
   });
@@ -1086,24 +1078,21 @@ document.addEventListener('DOMContentLoaded', () => {
     el('associate-barcode-modal').classList.add('hidden');
     pendingUnknownBarcode = null;
   });
-
   el('associate-barcode-ok').addEventListener('click', async () => {
     const productId = el('associate-barcode-product').value;
     try {
       const p = await stockStore.addBarcode(productId, pendingUnknownBarcode);
       el('associate-barcode-modal').classList.add('hidden');
+      const code = pendingUnknownBarcode;
       pendingUnknownBarcode = null;
       showToast(`Code-barres associé à ${p.designation}`);
-      if (currentScanMode === 'inventory' && inventorySession.active) {
-        incrementInventoryCount(p);
-      } else if (currentScanMode !== 'inventory') {
+      if (currentScanMode === 'inventory' && inventorySession.active) incrementInventoryCount(p);
+      else if (currentScanMode !== 'inventory') {
         const bl = await stockStore.getActiveBL();
         if (currentScanMode === 'entry' && bl) {
-          const line = findLineForScan(bl, p, pendingUnknownBarcode || '');
+          const line = findLineForScan(bl, p, code || '');
           openScanConfirm(p, bl, line);
-        } else {
-          openScanConfirm(p, null, null);
-        }
+        } else openScanConfirm(p, null, null);
       }
     } catch (err) { alert(err.message); }
   });
@@ -1111,10 +1100,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // --- Saisie manuelle ---
   el('manual-entry').addEventListener('click', async () => {
     const products = await stockStore.listProducts();
-    if (products.length === 0) {
-      alert("Crée d'abord un produit dans l'onglet Produits.");
-      return;
-    }
+    if (products.length === 0) { alert("Crée d'abord un produit dans l'onglet Produits."); return; }
     el('manual-entry-product').innerHTML = products.map(p => `<option value="${p.id}">${escapeHtml(p.ref)} — ${escapeHtml(p.designation)}</option>`).join('');
     const titles = { entry: 'Ajout manuel', exit: 'Sortie manuelle', inventory: 'Comptage manuel' };
     el('manual-entry-title').textContent = titles[currentScanMode] || 'Manuel';
@@ -1123,35 +1109,22 @@ document.addEventListener('DOMContentLoaded', () => {
     el('manual-entry-note').value = '';
     el('manual-entry-modal').classList.remove('hidden');
   });
-
   el('manual-entry-product').addEventListener('change', async () => {
     const products = await stockStore.listProducts();
     const p = products.find(x => x.id === el('manual-entry-product').value);
     if (p) el('manual-entry-pieces').value = p.piecesPerCarton;
   });
-
-  el('manual-entry-cancel').addEventListener('click', () => {
-    el('manual-entry-modal').classList.add('hidden');
-  });
-
+  el('manual-entry-cancel').addEventListener('click', () => el('manual-entry-modal').classList.add('hidden'));
   el('manual-entry-ok').addEventListener('click', async () => {
     const productId = el('manual-entry-product').value;
     const cartons = Number(el('manual-entry-cartons').value);
     const pieces = Number(el('manual-entry-pieces').value);
     const note = el('manual-entry-note').value.trim();
-    if (isNaN(cartons) || cartons < 1 || isNaN(pieces) || pieces < 0) {
-      alert('Valeurs invalides');
-      return;
-    }
+    if (isNaN(cartons) || cartons < 1 || isNaN(pieces) || pieces < 0) { alert('Valeurs invalides'); return; }
     try {
       if (currentScanMode === 'inventory') {
-        if (!inventorySession.active) {
-          alert("Démarre l'inventaire d'abord.");
-          return;
-        }
-        if (!inventorySession.counts[productId]) {
-          inventorySession.counts[productId] = { cartons: 0, pieces: 0 };
-        }
+        if (!inventorySession.active) { alert("Démarre l'inventaire d'abord."); return; }
+        if (!inventorySession.counts[productId]) inventorySession.counts[productId] = { cartons: 0, pieces: 0 };
         inventorySession.counts[productId].cartons += cartons;
         inventorySession.counts[productId].pieces += cartons * pieces;
         showToast(`+${cartons} carton(s) compté(s)`);
@@ -1171,9 +1144,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // --- Inventaire ---
   el('inventory-toggle').addEventListener('click', () => {
-    if (inventorySession.active) {
-      openInventoryResults();
-    } else {
+    if (inventorySession.active) openInventoryResults();
+    else {
       inventorySession = { active: true, counts: {}, startedAt: Date.now() };
       updateScanUI();
       showToast('Inventaire démarré');
@@ -1181,9 +1153,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   function incrementInventoryCount(product) {
-    if (!inventorySession.counts[product.id]) {
-      inventorySession.counts[product.id] = { cartons: 0, pieces: 0 };
-    }
+    if (!inventorySession.counts[product.id]) inventorySession.counts[product.id] = { cartons: 0, pieces: 0 };
     inventorySession.counts[product.id].cartons += 1;
     inventorySession.counts[product.id].pieces += product.piecesPerCarton;
     showToast(`+1 carton ${product.designation}`);
@@ -1196,17 +1166,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const ul = el('inventory-list');
     const entries = Object.entries(inventorySession.counts);
     if (entries.length === 0) {
-      ul.innerHTML = inventorySession.active
-        ? '<li><small>Aucun comptage pour le moment.</small></li>'
-        : '<li><small>Aucun inventaire en cours.</small></li>';
+      ul.innerHTML = inventorySession.active ? '<li><small>Aucun comptage pour le moment.</small></li>' : '<li><small>Aucun inventaire en cours.</small></li>';
       return;
     }
     ul.innerHTML = entries.map(([pid, c]) => {
       const p = productMap[pid];
       if (!p) return '';
-      return `<li>
-        <div>${escapeHtml(p.ref)} — ${escapeHtml(p.designation)}<br><small>Compté : ${c.cartons} carton(s) · ${c.pieces} pièce(s)</small></div>
-      </li>`;
+      return `<li><div>${escapeHtml(p.ref)} — ${escapeHtml(p.designation)}<br><small>Compté : ${c.cartons} carton(s) · ${c.pieces} pièce(s)</small></div></li>`;
     }).join('');
   }
 
@@ -1214,17 +1180,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const products = await stockStore.listProducts();
     const counts = inventorySession.counts;
     const ul = el('inventory-results-list');
-
     const rows = products.map(p => {
       const c = counts[p.id] || { cartons: 0, pieces: 0 };
       const diffC = c.cartons - p.stockCartons;
       const diffP = c.pieces - p.stockPieces;
       return { p, c, diffC, diffP, hasDiff: diffC !== 0 || diffP !== 0 };
     }).filter(r => r.hasDiff);
-
-    if (rows.length === 0) {
-      ul.innerHTML = '<li><small>Aucun écart détecté 🎉</small></li>';
-    } else {
+    if (rows.length === 0) ul.innerHTML = '<li><small>Aucun écart détecté 🎉</small></li>';
+    else {
       ul.innerHTML = rows.map(r => `
         <li>
           <div>
