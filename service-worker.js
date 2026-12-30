@@ -1,4 +1,4 @@
-const CACHE = 'zar-inventor-v4';
+const CACHE = 'zar-inventor-v6';
 const ASSETS = [
   './',
   './index.html',

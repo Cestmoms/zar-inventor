@@ -14,6 +14,7 @@ document.addEventListener('DOMContentLoaded', () => {
     clearTimeout(t._timeout);
     t._timeout = setTimeout(() => t.classList.add('hidden'), duration);
   }
+  function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
   // ================= NAVIGATION =================
   const tabs = document.querySelectorAll('.tabbar button');
@@ -42,6 +43,172 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('online', setOnline);
   window.addEventListener('offline', setOnline);
   setOnline();
+
+  setTimeout(() => {
+    console.log('[ZarInventor] Tesseract chargé :', typeof Tesseract !== 'undefined');
+    console.log('[ZarInventor] pdf.js chargé :', typeof pdfjsLib !== 'undefined');
+  }, 1500);
+
+  // ================= CLÉ API GEMINI =================
+  const GEMINI_KEY_STORAGE = 'zarinventor_gemini_key';
+
+  function getGeminiKey() {
+    return localStorage.getItem(GEMINI_KEY_STORAGE) || '';
+  }
+
+  function initGeminiKeyUI() {
+    const input = el('gemini-api-key');
+    const btn = el('save-gemini-key');
+    if (!input || !btn) return;
+    input.value = getGeminiKey();
+    btn.addEventListener('click', () => {
+      const key = input.value.trim();
+      if (key) {
+        localStorage.setItem(GEMINI_KEY_STORAGE, key);
+        showToast('Clé API enregistrée');
+      } else {
+        localStorage.removeItem(GEMINI_KEY_STORAGE);
+        showToast('Clé API supprimée');
+      }
+    });
+  }
+
+  // ================= GEMINI — APPEL API =================
+  async function callGemini(model, apiKey, prompt, mimeType, base64Data, withJsonMime) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const body = {
+      contents: [{
+        parts: [
+          { text: prompt },
+          { inline_data: { mime_type: mimeType, data: base64Data } }
+        ]
+      }]
+    };
+    if (withJsonMime) {
+      body.generationConfig = { responseMimeType: 'application/json' };
+    }
+
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: JSON.stringify(body)
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      const err = new Error('Erreur Gemini ' + response.status + ' — ' + errText.slice(0, 400));
+      err.status = response.status;
+      err.raw = errText;
+      throw err;
+    }
+
+    const data = await response.json();
+    const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) throw new Error('Réponse Gemini vide');
+    return text;
+  }
+
+  function extractJsonArray(text) {
+    let cleaned = String(text || '').trim();
+    cleaned = cleaned.replace(/```json\s*/i, '').replace(/```\s*$/i, '').trim();
+    try {
+      const parsed = JSON.parse(cleaned);
+      if (Array.isArray(parsed)) return parsed;
+    } catch (e) {}
+
+    const start = cleaned.indexOf('[');
+    const end = cleaned.lastIndexOf(']');
+    if (start >= 0 && end > start) {
+      const sub = cleaned.slice(start, end + 1);
+      try {
+        const parsed = JSON.parse(sub);
+        if (Array.isArray(parsed)) return parsed;
+      } catch (e) {}
+    }
+    throw new Error('Réponse Gemini non JSON : ' + cleaned.slice(0, 300));
+  }
+
+  const GEMINI_MODELS = ['gemini-3.8-flash', 'gemini-3.8-pro', 'gemini-3.7-flash'];
+
+  async function analyzeBLWithGemini(dataUrl, onStatus) {
+    const apiKey = getGeminiKey();
+    if (!apiKey) {
+      throw new Error('Clé API Gemini manquante. Renseigne-la dans Réglages IA.');
+    }
+
+    const match = dataUrl.match(/^data:(image\/[a-zA-Z+]+);base64,(.+)$/);
+    if (!match) throw new Error("Format d'image non reconnu");
+    const mimeType = match[1];
+    const base64Data = match[2];
+
+    const prompt = `Tu es un assistant expert en lecture de bons de livraison (BL) français.
+Analyse l'image et extrais TOUTES les lignes de produits du tableau.
+
+Pour chaque ligne, renvoie un objet JSON avec exactement ces champs :
+- "ref" : la référence article (ex: "711463")
+- "barcode" : le code-barres (ex: "3108837114635") ou "" s'il n'y en a pas
+- "designation" : la désignation du produit (ex: "FAIT INOX D24 CHARLESTON BRILL")
+- "qty" : la quantité totale de pièces livrées (nombre)
+- "expectedColis" : le nombre de colis/cartons (nombre)
+
+Réponds UNIQUEMENT par un tableau JSON valide, sans texte avant ni après.
+Si tu ne trouves aucune ligne, renvoie [].
+
+Exemple de réponse attendue :
+[{"ref":"711463","barcode":"3108837114635","designation":"FAIT INOX D24 CHARLESTON BRILL","qty":12,"expectedColis":3}]`;
+
+    let lastErr = null;
+
+    for (const model of GEMINI_MODELS) {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          if (onStatus) onStatus(`${model} — essai ${attempt}/3…`);
+          let text;
+          try {
+            text = await callGemini(model, apiKey, prompt, mimeType, base64Data, true);
+          } catch (err) {
+            if (err.status === 400 && /responseMimeType|generationConfig/i.test(err.raw || '')) {
+              text = await callGemini(model, apiKey, prompt, mimeType, base64Data, false);
+            } else {
+              throw err;
+            }
+          }
+
+          const lines = extractJsonArray(text);
+
+          return lines
+            .map(l => {
+              const qty = Number(l.qty) || 0;
+              const colis = Math.max(1, Number(l.expectedColis) || 1);
+              return {
+                ref: String(l.ref || '').trim(),
+                barcode: String(l.barcode || '').trim(),
+                designation: String(l.designation || '').trim(),
+                qty,
+                expectedColis: colis,
+                piecesPerCarton: Math.max(1, Math.round((qty || 1) / colis))
+              };
+            })
+            .filter(l => l.ref || l.designation);
+        } catch (err) {
+          lastErr = err;
+          const transient = err.status === 503 || err.status === 429;
+          if (transient && attempt < 3) {
+            const wait = Math.min(8000, 1000 * Math.pow(2, attempt - 1));
+            if (onStatus) onStatus(`Surcharge (${err.status}) — nouvel essai dans ${Math.round(wait/1000)}s…`);
+            await sleep(wait);
+            continue;
+          }
+          break; // passe au modèle suivant
+        }
+      }
+    }
+
+    throw lastErr || new Error('Analyse IA impossible');
+  }
 
   // ================= CATÉGORIES =================
   const catSelect = el('category-select');
@@ -349,7 +516,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return await renderPDFPageToDataURL(page, 2);
   }
 
-  // ================= OCR =================
+  // ================= OCR (secours) =================
   function showOCRProgress(show, text, pct) {
     const box = el('ocr-progress');
     if (!show) { box.classList.add('hidden'); return; }
@@ -358,23 +525,40 @@ document.addEventListener('DOMContentLoaded', () => {
     el('ocr-progress-fill').style.width = Math.round((pct || 0) * 100) + '%';
   }
 
+  async function downscaleImageIfNeeded(dataUrl, maxSize = 2000) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const w = img.width, h = img.height;
+        if (Math.max(w, h) <= maxSize) { resolve(dataUrl); return; }
+        const scale = maxSize / Math.max(w, h);
+        const cw = Math.round(w * scale);
+        const ch = Math.round(h * scale);
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, cw, ch);
+        ctx.drawImage(img, 0, 0, cw, ch);
+        resolve(canvas.toDataURL('image/jpeg', 0.92));
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
   async function ocrImageDataURL(dataUrl, onProgress) {
     if (typeof Tesseract === 'undefined') throw new Error('Tesseract.js non chargé');
+    const processed = await downscaleImageIfNeeded(dataUrl, 2000);
     const worker = await Tesseract.createWorker('fra+eng', 1, {
       logger: m => { if (onProgress) onProgress(m); }
     });
     try {
-      // Réglages pour mieux gérer les tableaux / lignes
-      try {
-        await worker.setParameters({
-          tessedit_pageseg_mode: '6',            // SINGLE_BLOCK
-          preserve_interword_spaces: '1'
-        });
-      } catch (e) { console.warn('setParameters:', e); }
-      const { data: { text } } = await worker.recognize(dataUrl);
-      return text;
+      const { data } = await worker.recognize(processed);
+      return (data.text || '').trim();
     } finally {
-      await worker.terminate();
+      try { await worker.terminate(); } catch (e) {}
     }
   }
 
@@ -393,7 +577,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return allText;
   }
 
-  // ================= NORMALISATION + PARSING LIGNES =================
+  // ================= PARSER OCR =================
   function normalizeOCRText(text) {
     let t = String(text || '');
     t = t.replace(/\r\n?/g, '\n');
@@ -416,62 +600,44 @@ document.addEventListener('DOMContentLoaded', () => {
 
     for (const raw of rawLines) {
       if (isHeaderLine(raw)) continue;
+      const tokens = raw.split(/\s+/).filter(Boolean);
+      if (tokens.length < 4) continue;
 
-      // Regroupe les chiffres séparés par un espace (OCR lit parfois "3108 8371 1463 5")
-      const joined = raw.replace(/(\d)\s+(\d)/g, '$1$2');
+      let barcodeIdx = -1;
+      let barcode = '';
+      for (let i = 0; i < tokens.length; i++) {
+        if (/^\d{13,14}$/.test(tokens[i])) { barcodeIdx = i; barcode = tokens[i]; break; }
+      }
+      if (barcodeIdx === -1) continue;
 
-      const barcodeMatch = joined.match(/\b(\d{13,14})\b/);
-      const barcode = barcodeMatch ? barcodeMatch[1] : '';
+      const trailingIdx = [];
+      for (let i = tokens.length - 1; i > barcodeIdx; i--) {
+        if (/^\d+([-\/]\d+)?$/.test(tokens[i])) trailingIdx.unshift(i);
+        else break;
+      }
+      if (trailingIdx.length < 2) continue;
 
-      // Cherche la traîne numérique en fin de ligne : qty colis [n°colis...] [n°palette]
-      const trailing = joined.match(/((?:\d+(?:[-\/]\d+)?\s+)*\d+(?:[-\/]\d+)?)\s*$/);
-      if (!trailing) continue;
-      const tailTokens = trailing[1].split(/\s+/).filter(Boolean);
-      if (tailTokens.length < 2) continue;
-
-      const qty = parseInt(tailTokens[0], 10);
-      const colis = parseInt(tailTokens[1], 10);
+      const trailing = trailingIdx.map(i => tokens[i]);
+      const qty = parseInt(trailing[0], 10);
+      const colis = parseInt(trailing[1], 10);
       if (!qty || !colis || colis <= 0) continue;
-      if (qty > 99999 || colis > 9999) continue;
-      if (qty < colis) continue;
-
-      const head = joined.slice(0, joined.length - trailing[1].length).trim();
-      if (!head) continue;
 
       let ref = '';
-      let designation = head;
-
-      if (barcode) {
-        const barcodeIdx = head.indexOf(barcode);
-        if (barcodeIdx > 0) {
-          const before = head.slice(0, barcodeIdx).trim();
-          const tokens = before.split(/\s+/).filter(Boolean);
-          const last = tokens[tokens.length - 1];
-          if (last && /^[A-Za-z0-9][A-Za-z0-9\-]{2,}$/.test(last)) ref = last;
-          designation = head.slice(barcodeIdx + barcode.length).trim();
-        } else if (barcodeIdx === 0) {
-          designation = head.slice(barcode.length).trim();
-        }
-      } else {
-        const tokens = head.split(/\s+/).filter(Boolean);
-        if (tokens.length > 1 && /^[A-Za-z0-9][A-Za-z0-9\-]{2,10}$/.test(tokens[0]) && /\d/.test(tokens[0])) {
-          ref = tokens[0];
-          designation = head.slice(tokens[0].length).trim();
-        }
+      if (barcodeIdx > 0) {
+        const refToken = tokens[barcodeIdx - 1];
+        if (/^[A-Za-z0-9][A-Za-z0-9\-]{2,}$/.test(refToken)) ref = refToken;
       }
-
+      const designationStart = barcodeIdx + 1;
+      const designationEnd = trailingIdx[0];
+      const designation = tokens.slice(designationStart, designationEnd).join(' ').trim();
       if (!designation || designation.length < 3) continue;
-      if (!ref && !barcode) continue;
 
-      const key = (ref || '') + '|' + (barcode || '');
+      const key = (ref || '') + '|' + barcode;
       if (seen.has(key)) continue;
       seen.add(key);
 
       results.push({
-        ref: ref || '',
-        barcode: barcode || '',
-        designation,
-        qty,
+        ref, barcode, designation, qty,
         expectedColis: colis,
         piecesPerCarton: Math.max(1, Math.round(qty / colis))
       });
@@ -490,6 +656,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // ================= BL — MODALE VALIDATION =================
   let blValidationLines = [];
+  let currentBLImageDataUrl = null;
 
   function ensureClearLinesButton() {
     if (el('bl-clear-lines-btn')) return;
@@ -511,10 +678,11 @@ document.addEventListener('DOMContentLoaded', () => {
   function ensureOCRReparseSection(ocrText, expanded) {
     const existing = el('bl-ocr-reparse-section');
     if (existing) existing.remove();
-    if (!ocrText || !ocrText.trim()) return;
     const formEl = el('bl-validation-form');
     const actions = formEl.querySelector('.modal-actions');
     if (!actions) return;
+    const hasText = ocrText && ocrText.trim().length > 0;
+    if (!hasText) return;
 
     const section = document.createElement('details');
     section.id = 'bl-ocr-reparse-section';
@@ -535,7 +703,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (lines.length === 0) { showToast('Aucune ligne détectée dans ce texte'); return; }
       blValidationLines = lines.map(l => ({ ...l, _id: uid() }));
       renderBLValidationLines();
-      showToast(`${lines.length} ligne(s) détectée(s)`);
+      showToast(lines.length + ' ligne(s) détectée(s)');
     });
   }
 
@@ -544,6 +712,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (blValidationLines.length === 0) {
       blValidationLines.push({ ref: '', barcode: '', designation: '', qty: '', expectedColis: 1, _id: uid() });
     }
+
+    currentBLImageDataUrl = imagePreview || null;
 
     el('bl-supplier').value = '';
     el('bl-number').value = '';
@@ -561,6 +731,9 @@ document.addEventListener('DOMContentLoaded', () => {
       preview.innerHTML = `<img src="${imagePreview}" style="max-width: 100%; max-height: 300px; border-radius: 8px;" />`;
       preview.classList.remove('hidden');
     } else if (preview) preview.classList.add('hidden');
+
+    const aiBtn = el('bl-gemini-analyze-btn');
+    if (aiBtn) aiBtn.classList.toggle('hidden', !imagePreview);
 
     ensureClearLinesButton();
     ensureOCRReparseSection(ocrText, (lines || []).length === 0);
@@ -599,7 +772,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const qty = Number(line.qty) || 0;
         const colis = Number(line.expectedColis) || 1;
         const ppc = colis > 0 ? Math.round(qty / colis) : 0;
-        inp.closest('.bl-edit-line').querySelector('.bl-edit-line-footer span').textContent = `${ppc} pièces / carton`;
+        inp.closest('.bl-edit-line').querySelector('.bl-edit-line-footer span').textContent = ppc + ' pièces / carton';
       });
     });
 
@@ -622,8 +795,42 @@ document.addEventListener('DOMContentLoaded', () => {
 
   el('bl-validation-cancel').addEventListener('click', () => {
     blValidationLines = [];
+    currentBLImageDataUrl = null;
     el('bl-validation-modal').classList.add('hidden');
   });
+
+  // ================= BOUTON ANALYSE IA =================
+  function initGeminiAnalyzeButton() {
+    const btn = el('bl-gemini-analyze-btn');
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+      if (!currentBLImageDataUrl) {
+        alert("Aucune image à analyser. Importe d'abord un BL (PDF ou photo).");
+        return;
+      }
+      const originalText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '🤖 Analyse en cours…';
+      try {
+        const lines = await analyzeBLWithGemini(currentBLImageDataUrl, (status) => {
+          btn.textContent = '🤖 ' + status;
+        });
+        if (lines.length === 0) {
+          showToast('IA : aucune ligne détectée');
+          return;
+        }
+        blValidationLines = lines.map(l => ({ ...l, _id: uid() }));
+        renderBLValidationLines();
+        showToast(lines.length + ' ligne(s) extraite(s) par IA');
+      } catch (err) {
+        console.error('[Gemini]', err);
+        alert('Erreur IA : ' + err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = originalText;
+      }
+    });
+  }
 
   async function ensureProductForLine(line) {
     if (line.barcode) {
@@ -687,6 +894,7 @@ document.addEventListener('DOMContentLoaded', () => {
       await stockStore.createBL({ supplier, number, date, lines });
       el('bl-validation-modal').classList.add('hidden');
       blValidationLines = [];
+      currentBLImageDataUrl = null;
       showToast('BL importé');
       await refreshBLScreen();
       await refreshProductsScreen();
@@ -707,6 +915,8 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    console.log('[Import] Fichier:', file.name, file.type, file.size, 'octets');
+
     if (file.type === 'application/pdf') {
       let text = '';
       let lines = [];
@@ -716,7 +926,8 @@ document.addEventListener('DOMContentLoaded', () => {
       } catch (err) { console.warn('extractPDFText:', err); }
 
       if (lines.length > 0) {
-        openBLValidationModal({ lines, imagePreview: null, ocrText: '' });
+        const previewUrl = await renderPDFFirstPage(file).catch(() => null);
+        openBLValidationModal({ lines, imagePreview: previewUrl, ocrText: '' });
         return;
       }
 
@@ -729,27 +940,25 @@ document.addEventListener('DOMContentLoaded', () => {
         });
         showOCRProgress(false);
         const ocrLines = parseBLLines(ocrText);
-        if (ocrLines.length === 0) showToast('OCR : aucune ligne détectée, voir texte OCR');
+        if (ocrLines.length === 0) showToast('OCR : rien détecté, essaie « Analyser avec IA »');
         openBLValidationModal({ lines: ocrLines, imagePreview: previewUrl, ocrText });
       } catch (err) {
         showOCRProgress(false);
-        alert('Erreur OCR PDF : ' + err.message + '\n\nTu peux saisir le BL à la main.');
-        openBLValidationModal({ lines: [], imagePreview: null, ocrText: '' });
+        console.error('[Import PDF] Erreur OCR:', err);
+        try {
+          const previewUrl = await renderPDFFirstPage(file);
+          openBLValidationModal({ lines: [], imagePreview: previewUrl, ocrText: '' });
+        } catch (e2) {
+          alert('Erreur : ' + err.message + '\n\nTu peux saisir le BL à la main.');
+          openBLValidationModal({ lines: [], imagePreview: null, ocrText: '' });
+        }
       }
     } else if (file.type.startsWith('image/')) {
       try {
         const dataUrl = await fileToDataUrl(file);
-        showOCRProgress(true, "OCR de l'image en cours…", 0);
-        const ocrText = await ocrImageDataURL(dataUrl, (m) => {
-          showOCRProgress(true, (m.status || 'OCR…'), m.progress || 0);
-        });
-        showOCRProgress(false);
-        const ocrLines = parseBLLines(ocrText);
-        if (ocrLines.length === 0) showToast('OCR : aucune ligne détectée, voir texte OCR');
-        openBLValidationModal({ lines: ocrLines, imagePreview: dataUrl, ocrText });
+        openBLValidationModal({ lines: [], imagePreview: dataUrl, ocrText: '' });
       } catch (err) {
-        showOCRProgress(false);
-        alert('Erreur OCR image : ' + err.message + '\n\nTu peux saisir le BL à la main.');
+        alert('Erreur : ' + err.message);
         openBLValidationModal({ lines: [], imagePreview: null, ocrText: '' });
       }
     } else {
@@ -1300,6 +1509,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // ================= INIT =================
   (async () => {
+    initGeminiKeyUI();
+    initGeminiAnalyzeButton();
     await refreshCategories();
     await refreshProductsScreen();
     await refreshDashboard();

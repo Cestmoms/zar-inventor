@@ -38,6 +38,17 @@
         <input type="file" id="bl-file-input" accept="application/pdf,image/*" hidden />
       </div>
 
+      <div class="card">
+        <div class="section-title">Réglages IA (Gemini)</div>
+        <label>Clé API Gemini :
+          <input id="gemini-api-key" type="password" placeholder="AIzaSy..." autocomplete="off" />
+        </label>
+        <button id="save-gemini-key" type="button" class="secondary">Enregistrer la clé</button>
+        <p class="muted" style="margin-top: 8px; font-size: 0.8rem;">
+          Clé gratuite sur <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>
+        </p>
+      </div>
+
       <div id="ocr-progress" class="card hidden">
         <div id="ocr-progress-text">Préparation…</div>
         <div class="bl-progress-bar" style="margin-top:8px;">
@@ -255,6 +266,9 @@
           <input id="bl-number" placeholder="N° BL" />
         </div>
         <label>Date : <input id="bl-date" type="date" /></label>
+        <div class="inline" style="margin-bottom: 12px;">
+          <button type="button" id="bl-gemini-analyze-btn" class="secondary">🤖 Analyser avec IA</button>
+        </div>
         <div class="section-title">Lignes</div>
         <div id="bl-lines-container"></div>
         <button type="button" id="bl-add-line-btn" class="secondary" style="margin-top:8px;">+ Ajouter une ligne</button>
